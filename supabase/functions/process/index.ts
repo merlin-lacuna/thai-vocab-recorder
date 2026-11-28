@@ -9,7 +9,8 @@
 //
 //   "transcribe": if the item has an audio clip (the learner's own, or else a native
 //      speaker's recording made with the app's "Native speaker" switch) and no Thai text,
-//      send the clip to ElevenLabs speech-to-text (Thai) and save the text. If the item
+//      send the clip to speech-to-text (Thai: Paxa Labs, or ElevenLabs without a Paxa key)
+//      and save the text. If the item
 //      has an English clip (`english_audio_path`, the learner's own spoken meaning), send it
 //      as English and save the text in `written_english` ("the learner's own translation",
 //      the same column as the handwritten English of the tablet app).
@@ -22,9 +23,11 @@
 // The function works with the caller's own permissions (Row Level Security).
 //
 // Secrets (Supabase dashboard -> Edge Functions -> Secrets):
-//   ELEVENLABS_API_KEY     required for "transcribe"
+//   PAXA_API_KEY           Thai speech-to-text with Paxa Labs (else ElevenLabs is used)
+//   ELEVENLABS_API_KEY     required for "transcribe" of English clips, and of Thai without PAXA_API_KEY
 //   ANTHROPIC_API_KEY      required for "read" and "enrich" ("enrich" is skipped without it)
 // Optional:
+//   PAXA_STT_MODEL         default "paxa-stt-lite-v1-preview"
 //   ELEVENLABS_STT_MODEL   default "scribe_v1"
 //   CLAUDE_MODEL           default "claude-sonnet-5-5" (step "enrich")
 //   CLAUDE_EFFORT          default "low" (short dictionary-style answer, fast)
@@ -51,11 +54,15 @@ function json(body: unknown, status = 200): Response {
 type Row = Record<string, any>;
 
 async function transcribe(supabase: SupabaseClient, audioPath: string, language = "tha"): Promise<string> {
-  const apiKey = Deno.env.get("ELEVENLABS_API_KEY");
-  if (!apiKey) throw new Error("ELEVENLABS_API_KEY is not set in Supabase secrets");
-
   const { data: audio, error } = await supabase.storage.from("vocab-audio").download(audioPath);
   if (error || !audio) throw new Error(`Cannot read audio: ${error?.message ?? "not found"}`);
+
+  // Thai goes to Paxa Labs when its key is set; English (and Thai without the key) to ElevenLabs.
+  const paxaKey = Deno.env.get("PAXA_API_KEY");
+  if (language === "tha" && paxaKey) return await transcribePaxa(audio, paxaKey);
+
+  const apiKey = Deno.env.get("ELEVENLABS_API_KEY");
+  if (!apiKey) throw new Error("ELEVENLABS_API_KEY is not set in Supabase secrets");
 
   const form = new FormData();
   form.append("model_id", Deno.env.get("ELEVENLABS_STT_MODEL") ?? "scribe_v1");
@@ -74,6 +81,27 @@ async function transcribe(supabase: SupabaseClient, audioPath: string, language 
   return (JSON.parse(body).text ?? "").trim();
 }
 
+
+/**
+ * Paxa Labs speech-to-text (https://paxalabs.com/docs/api/stt). "written" keeps dictionary
+ * conventions such as the repetition mark ๆ, which suits single words and short phrases.
+ */
+async function transcribePaxa(audio: Blob, apiKey: string): Promise<string> {
+  const form = new FormData();
+  form.append("audio", audio, "clip.wav");
+  form.append("model", Deno.env.get("PAXA_STT_MODEL") ?? "paxa-stt-lite-v1-preview");
+  form.append("language", "th");
+  form.append("convention", "written");
+  const res = await fetch("https://api.paxalabs.com/v1/stt", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}` },
+    body: form,
+    signal: AbortSignal.timeout(45_000),
+  });
+  const body = await res.text();
+  if (!res.ok) throw new Error(`Paxa ${res.status}: ${body.slice(0, 300)}`);
+  return (JSON.parse(body).text ?? "").trim();
+}
 
 interface Enrichment {
   thai: string;
