@@ -70,6 +70,10 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                     val file = File(entry.audioFile)
                     if (file.exists()) {
                         api.uploadFile(session.accessToken, AUDIO_BUCKET, audioPath!!, file, "audio/wav")
+                        // The optional English clip goes up with the Thai clip.
+                        entry.englishAudioFile?.let { File(it) }?.takeIf { it.exists() }?.let {
+                            api.uploadFile(session.accessToken, AUDIO_BUCKET, englishAudioPath(session.userId, entry.id), it, "audio/wav")
+                        }
                         store.markAudioUploaded(entry.id)
                     }
                     audioUploaded = true
@@ -193,7 +197,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             "select=id,thai,thai_alternatives,notes,audio_path,context,teacher,transcription_status," +
                 "transcription_error,english,romanization,captured_at,updated_at,deleted_at," +
                 "enrichment_status,enrichment_error,source,native_audio_path,native_audio_source," +
-                "image_path,english_image_path,written_script,written_text,written_english" +
+                "image_path,english_image_path,written_script,written_text,written_english,english_audio_path" +
                 "&order=captured_at.desc&limit=$PULL_LIMIT",
         )
         val audioDir = File(applicationContext.filesDir, "audio")
@@ -240,6 +244,18 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 target.parentFile?.mkdirs()
                 val tmp = File(target.path + ".part")
                 tmp.writeBytes(bytes)
+                tmp.renameTo(target)
+            }
+
+        // Fetch English clips that are missing on the phone, newest first.
+        remote.asSequence()
+            .filter { !it.deleted && it.englishAudioFile != null && !File(it.englishAudioFile).exists() }
+            .take(AUDIO_DOWNLOAD_LIMIT)
+            .forEach { e ->
+                val target = File(e.englishAudioFile!!)
+                target.parentFile?.mkdirs()
+                val tmp = File(target.path + ".part")
+                tmp.writeBytes(api.downloadFile(token, AUDIO_BUCKET, englishAudioPath(userId, e.id)))
                 tmp.renameTo(target)
             }
 
@@ -293,6 +309,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             writtenScript = str("written_script"),
             writtenText = str("written_text"),
             writtenEnglish = str("written_english"),
+            englishAudioFile = str("english_audio_path")?.let { File(audioDir, "$id-en.wav").absolutePath },
         )
     }
 

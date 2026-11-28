@@ -28,6 +28,18 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
+/** The two clips of a new word. */
+enum class Clip { THAI, ENGLISH }
+
+/** A word that is being recorded; [native]: the Thai clip is a native speaker's recording. */
+data class Draft(val id: String, val thaiFile: String?, val englishFile: String?, val native: Boolean) {
+    fun without(clip: Clip?) = when (clip) {
+        Clip.THAI -> copy(thaiFile = null)
+        Clip.ENGLISH -> copy(englishFile = null)
+        null -> this
+    }
+}
+
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val store = VocabStore.get(app)
     private val config = SupabaseConfig.get(app)
@@ -40,8 +52,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val entries: StateFlow<List<VocabEntry>> = store.entries
     val supabase: StateFlow<SupabaseConfig.State> = config.state
 
-    private val _recording = MutableStateFlow(false)
-    val recording: StateFlow<Boolean> = _recording.asStateFlow()
+    /** The clip that is being recorded now, or null. */
+    private val _recording = MutableStateFlow<Clip?>(null)
+    val recording: StateFlow<Clip?> = _recording.asStateFlow()
+
+    /**
+     * The word that is being recorded: a Thai clip and an optional English clip, kept until
+     * the user taps Send (or discards both). Saved in the settings, so it survives a restart.
+     */
+    private val draftPrefs = app.getSharedPreferences("draft", android.content.Context.MODE_PRIVATE)
+    private val _draft = MutableStateFlow(loadDraft())
+    val draft: StateFlow<Draft?> = _draft.asStateFlow()
 
     /** Recent loudness values (0..1), newest last, for the waveform while recording. */
     private val _levels = MutableStateFlow<List<Float>>(emptyList())
@@ -66,7 +87,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
-    private var currentId: String? = null
     private var currentFile: File? = null
 
     init {
@@ -108,20 +128,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val nativeMode: StateFlow<Boolean> = contextSetting.native
     fun setNativeMode(value: Boolean) = contextSetting.setNative(value)
-    private var currentNative = false
 
     fun recheckContext() = contextSetting.recheck()
 
     private var pressedAt = 0L
     private var tailJob: Job? = null
 
-    fun startRecording() {
+    /** Starts recording the Thai or the English clip of the draft. */
+    fun startRecording(clip: Clip) {
         // A new press during the 0.5 s tail of the previous clip: finish that clip first.
         tailJob?.let { it.cancel(); tailJob = null; finishRecording() }
         if (recorder.isRecording) return
-        val id = UUID.randomUUID().toString()
-        val native = contextSetting.native.value
-        val name = if (native) "native_$id.wav" else "$id.wav"
+        val d = _draft.value ?: Draft(UUID.randomUUID().toString(), null, null, nativeMode.value)
+        val name = when {
+            clip == Clip.ENGLISH -> "${d.id}-en.wav"
+            nativeMode.value -> "native_${d.id}.wav"
+            else -> "${d.id}.wav"
+        }
         val file = File(getApplication<Application>().filesDir, "audio/$name")
         try {
             stopPlayback()
@@ -133,11 +156,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             showMessage("Microphone error: ${e.message}")
             return
         }
-        currentId = id
+        setDraft(d)
         currentFile = file
-        currentNative = native
         pressedAt = System.currentTimeMillis()
-        _recording.value = true
+        _recording.value = clip
     }
 
     /**
@@ -149,10 +171,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!recorder.isRecording || tailJob != null) return
         if (System.currentTimeMillis() - pressedAt < MIN_DURATION_MS) {
             recorder.stop()
-            _recording.value = false
-            currentFile?.delete()
-            currentId = null
+            val clip = _recording.value
+            _recording.value = null
+            val file = currentFile
             currentFile = null
+            file?.delete()
+            // The recorder wrote over an earlier clip with the same file name: that clip is gone.
+            val d = _draft.value
+            val earlier = if (clip == Clip.THAI) d?.thaiFile else d?.englishFile
+            setDraft(if (earlier == file?.absolutePath) d?.without(clip) else d)
             showMessage("Hold the button while you speak")
             return
         }
@@ -166,30 +193,78 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun finishRecording() {
         if (!recorder.isRecording) return
         recorder.stop()
-        _recording.value = false
-        val id = currentId ?: return
+        val clip = _recording.value ?: return
+        _recording.value = null
         val file = currentFile ?: return
-        currentId = null
         currentFile = null
+        val d = _draft.value ?: return
+        if (clip == Clip.ENGLISH) return setDraft(d.copy(englishFile = file.absolutePath))
+        // A Thai clip recorded again with the other "Native speaker" setting has another file name.
+        if (d.thaiFile != null && d.thaiFile != file.absolutePath) File(d.thaiFile).delete()
+        setDraft(d.copy(thaiFile = file.absolutePath, native = file.name.startsWith("native_")))
+    }
 
+    /** Saves the draft as a new word. The Thai clip is required; the English clip is optional. */
+    fun send(): VocabEntry? {
+        val d = _draft.value ?: return null
+        val thai = d.thaiFile ?: return null
+        stopPlayback()
         val now = System.currentTimeMillis()
         val entry = VocabEntry(
-            id = id, thai = null, alternatives = emptyList(), notes = null,
+            id = d.id, thai = null, alternatives = emptyList(), notes = null,
             // A native speaker's recording goes to the native fields, not to "my recording".
-            audioFile = if (currentNative) null else file.absolutePath,
-            nativeAudioFile = if (currentNative) file.absolutePath else null,
-            nativeAudioUploaded = !currentNative,
-            nativeAudioSource = if (currentNative) {
+            audioFile = if (d.native) null else thai,
+            nativeAudioFile = if (d.native) thai else null,
+            nativeAudioUploaded = !d.native,
+            nativeAudioSource = if (d.native) {
                 "human:" + (contextSetting.current.value.teacher?.let { "Kru $it" } ?: "native speaker")
             } else null,
+            englishAudioFile = d.englishFile,
             capturedAt = now, updatedAt = now,
             transcription = Transcription.PENDING, dirty = true, audioUploaded = false, deleted = false,
             context = contextSetting.current.value,
         )
         store.insert(entry)
+        setDraft(null)
         contextSetting.touch()
-        // The sync job uploads the clip and gets the Thai text from ElevenLabs.
+        // The sync job uploads the clips and gets the Thai text from ElevenLabs.
         SyncWorker.schedule(getApplication())
+        return entry
+    }
+
+    /** Deletes one clip of the draft. */
+    fun discard(clip: Clip) {
+        val d = _draft.value ?: return
+        stopPlayback()
+        (if (clip == Clip.THAI) d.thaiFile else d.englishFile)?.let { File(it).delete() }
+        setDraft(d.without(clip))
+    }
+
+    /** Plays one clip of the draft, or stops it when it is already playing. */
+    fun playDraft(clip: Clip) {
+        val d = _draft.value ?: return
+        val path = (if (clip == Clip.THAI) d.thaiFile else d.englishFile) ?: return
+        playFile("draft-${clip.name}", path)
+    }
+
+    private fun setDraft(d: Draft?) {
+        val clean = d?.takeIf { it.thaiFile != null || it.englishFile != null || _recording.value != null }
+        _draft.value = d
+        draftPrefs.edit().apply {
+            if (clean == null) clear() else {
+                putString("id", clean.id)
+                putString("thai", clean.thaiFile)
+                putString("english", clean.englishFile)
+                putBoolean("native", clean.native)
+            }
+        }.apply()
+    }
+
+    private fun loadDraft(): Draft? {
+        val id = draftPrefs.getString("id", null) ?: return null
+        fun existing(key: String) = draftPrefs.getString(key, null)?.takeIf { File(it).exists() }
+        val d = Draft(id, existing("thai"), existing("english"), draftPrefs.getBoolean("native", false))
+        return d.takeIf { it.thaiFile != null || it.englishFile != null }
     }
 
     /** Runs speech recognition again, for an entry where it failed. */
@@ -241,6 +316,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         SyncWorker.schedule(getApplication())
     }
 
+    /** Removes the English clip from the word; the word itself stays. */
+    fun removeEnglishClip(entry: VocabEntry) {
+        if (_playingId.value?.startsWith(entry.id) == true) stopPlayback()
+        entry.englishAudioFile?.let { File(it).delete() }
+        store.update(entry.copy(englishAudioFile = null))
+        SyncWorker.schedule(getApplication())
+    }
+
     /** Removes the native pronunciation clip from the word; the word itself stays. */
     fun removeNativeClip(entry: VocabEntry) {
         if (_playingId.value == entry.id) stopPlayback()
@@ -269,6 +352,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             syncNow()
             return showMessage("Audio is still downloading – try again in a moment")
         }
+        playFile(entry.id, path)
+    }
+
+    /** Plays the English clip of a word, or stops it. */
+    fun playEnglish(entry: VocabEntry) {
+        val path = entry.englishAudioFile ?: return
+        if (!File(path).exists()) {
+            syncNow()
+            return showMessage("Audio is still downloading – try again in a moment")
+        }
+        playFile("${entry.id}-en", path)
+    }
+
+    /** Plays a file; [key] marks what plays (an entry id, or a draft clip). */
+    private fun playFile(key: String, path: String) {
+        if (_playingId.value == key) return stopPlayback()
         stopPlayback()
         val mp = try {
             MediaPlayer().apply {
@@ -281,7 +380,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         mp.setOnCompletionListener { if (player === it) stopPlayback() }
         player = mp
-        _playingId.value = entry.id
+        _playingId.value = key
         _playProgress.value = 0f
         progressJob = viewModelScope.launch {
             while (isActive) {

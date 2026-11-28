@@ -58,6 +58,11 @@ data class VocabEntry(
     /** The two zones as Claude read them. Read-only on the device. */
     val writtenText: String? = null,
     val writtenEnglish: String? = null,
+    /**
+     * Phone app: local WAV in which the user says the English meaning (optional). Uploaded
+     * together with the Thai clip; the server writes its text into [writtenEnglish].
+     */
+    val englishAudioFile: String? = null,
     val transcription: Transcription,
     /** True when the local version has changes that are not in the cloud yet. */
     val dirty: Boolean,
@@ -67,7 +72,7 @@ data class VocabEntry(
 
 /** Small SQLite store on the phone. One instance per process. */
 class VocabStore private constructor(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "vocab.db", null, 7) {
+    SQLiteOpenHelper(context.applicationContext, "vocab.db", null, 8) {
 
     private val catalog = ContextCatalog.get(context)
 
@@ -111,7 +116,8 @@ class VocabStore private constructor(context: Context) :
                 image_cleared INTEGER NOT NULL DEFAULT 0,
                 written_script TEXT,
                 written_text TEXT,
-                written_english TEXT
+                written_english TEXT,
+                english_audio_file TEXT
             )
             """.trimIndent()
         )
@@ -141,6 +147,7 @@ class VocabStore private constructor(context: Context) :
             db.execSQL("ALTER TABLE entries ADD COLUMN written_text TEXT")
             db.execSQL("ALTER TABLE entries ADD COLUMN written_english TEXT")
         }
+        if (oldVersion < 8) db.execSQL("ALTER TABLE entries ADD COLUMN english_audio_file TEXT")
     }
 
     @Synchronized
@@ -187,6 +194,7 @@ class VocabStore private constructor(context: Context) :
             e.nativeAudioFile?.let { File(it).delete() }
             e.imageFile?.let { File(it).delete() }
             e.englishImageFile?.let { File(it).delete() }
+            e.englishAudioFile?.let { File(it).delete() }
             writableDatabase.delete("entries", "id = ?", arrayOf(id))
         } else {
             val values = ContentValues().apply {
@@ -306,6 +314,7 @@ class VocabStore private constructor(context: Context) :
         put("written_script", writtenScript)
         put("written_text", writtenText)
         put("written_english", writtenEnglish)
+        put("english_audio_file", englishAudioFile)
     }
 
     private fun Cursor.toEntry(): VocabEntry {
@@ -341,6 +350,7 @@ class VocabStore private constructor(context: Context) :
             writtenScript = str("written_script"),
             writtenText = str("written_text"),
             writtenEnglish = str("written_english"),
+            englishAudioFile = str("english_audio_file"),
         )
     }
 

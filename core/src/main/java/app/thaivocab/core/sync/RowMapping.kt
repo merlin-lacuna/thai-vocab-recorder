@@ -12,6 +12,7 @@ const val HANDWRITING_BUCKET = "vocab-handwriting"
 fun audioPath(userId: String, id: String) = "$userId/$id.wav"
 fun imagePath(userId: String, id: String) = "$userId/$id.png"
 fun englishImagePath(userId: String, id: String) = "$userId/$id-en.png"
+fun englishAudioPath(userId: String, id: String) = "$userId/$id-en.wav"
 
 /** Maps vocab_items.transcription_status to the local enum. */
 fun transcriptionOf(status: String?, hasThai: Boolean): Transcription = when (status) {
@@ -48,6 +49,9 @@ fun VocabEntry.toRow(userId: String) = JSONObject().apply {
         imageFile?.let { put("image_path", imagePath(userId, id)) }
         englishImageFile?.let { put("english_image_path", englishImagePath(userId, id)) }
     }
+    // Every device reads english_audio_path in its pull, so sending null here means that
+    // the user removed the English clip.
+    put("english_audio_path", englishAudioFile?.let { englishAudioPath(userId, id) } ?: JSONObject.NULL)
     writtenScript?.let { put("written_script", it) }
     put("context", context.dbValue)
     put("teacher", context.teacher ?: JSONObject.NULL)

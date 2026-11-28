@@ -2,7 +2,9 @@ package app.thaivocab.recorder
 
 import app.cash.paparazzi.DeviceConfig
 import app.cash.paparazzi.Paparazzi
+import app.thaivocab.recorder.ui.PreviewDraft
 import app.thaivocab.recorder.ui.PreviewEmpty
+import app.thaivocab.recorder.ui.PreviewSearch
 import app.thaivocab.recorder.ui.PreviewList
 import app.thaivocab.recorder.ui.PreviewListDark
 import app.thaivocab.recorder.ui.PreviewRecording
@@ -22,4 +24,6 @@ class ScreenshotTest {
     @Test fun listDark() = paparazzi.snapshot { PreviewListDark() }
     @Test fun recording() = paparazzi.snapshot { PreviewRecording() }
     @Test fun firstStart() = paparazzi.snapshot { PreviewEmpty() }
+    @Test fun draft() = paparazzi.snapshot { PreviewDraft() }
+    @Test fun search() = paparazzi.snapshot { PreviewSearch() }
 }

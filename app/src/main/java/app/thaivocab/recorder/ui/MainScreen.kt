@@ -103,6 +103,26 @@ import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Stop
+import app.thaivocab.core.data.filterEntries
+import app.thaivocab.core.data.usedLabels
 
 @Composable
 fun MainScreen(vm: MainViewModel = viewModel()) {
@@ -119,8 +139,13 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
     val nativeMode by vm.nativeMode.collectAsStateWithLifecycle()
     val contextOptions by vm.contextOptions.collectAsStateWithLifecycle()
     val customContexts by vm.customContexts.collectAsStateWithLifecycle()
+    val draft by vm.draft.collectAsStateWithLifecycle()
     var showLabels by remember { mutableStateOf(false) }
     var labelMenu by remember { mutableStateOf<CaptureContext?>(null) }
+    // Search: closing it clears the search text and the label filter, so the full list returns.
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var labelFilter by rememberSaveable { mutableStateOf<String?>(null) }
 
     LifecycleResumeEffect(Unit) {
         vm.recheckContext()
@@ -141,6 +166,17 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
     MainContent(
         entries = entries,
         recording = recording,
+        draft = draft,
+        onSend = { vm.send() },
+        onDiscard = vm::discard,
+        onPlayDraft = vm::playDraft,
+        searchOpen = searchOpen,
+        query = query,
+        labelFilter = labelFilter,
+        onOpenSearch = { searchOpen = true },
+        onCloseSearch = { searchOpen = false; query = ""; labelFilter = null },
+        onQueryChange = { query = it },
+        onLabelFilter = { labelFilter = it },
         message = message,
         connected = supabase.connected,
         syncError = supabase.lastError,
@@ -181,6 +217,8 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
             contextOptions = contextOptions,
             onRemoveOwnRecording = { vm.removeOwnRecording(entry); editing = null },
             onRemoveNativeClip = { vm.removeNativeClip(entry); editing = null },
+            onPlayEnglish = { vm.playEnglish(entry) },
+            onRemoveEnglishClip = { vm.removeEnglishClip(entry); editing = null },
         )
     }
     if (typing) {
@@ -215,7 +253,7 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
 @Composable
 fun MainContent(
     entries: List<VocabEntry>,
-    recording: Boolean,
+    recording: Clip?,
     message: String?,
     connected: Boolean,
     syncError: String?,
@@ -235,11 +273,22 @@ fun MainContent(
     onSyncBarClick: () -> Unit = {},
     onEntryClick: (VocabEntry) -> Unit = {},
     onPlay: (VocabEntry) -> Unit = {},
-    onStartRecording: () -> Unit = {},
+    onStartRecording: (Clip) -> Unit = {},
     onStopRecording: () -> Unit = {},
     hasMicPermission: () -> Boolean = { true },
     onRequestMicPermission: () -> Unit = {},
     onTypeClick: () -> Unit = {},
+    draft: Draft? = null,
+    onSend: () -> Unit = {},
+    onDiscard: (Clip) -> Unit = {},
+    onPlayDraft: (Clip) -> Unit = {},
+    searchOpen: Boolean = false,
+    query: String = "",
+    labelFilter: String? = null,
+    onOpenSearch: () -> Unit = {},
+    onCloseSearch: () -> Unit = {},
+    onQueryChange: (String) -> Unit = {},
+    onLabelFilter: (String?) -> Unit = {},
 ) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
@@ -256,9 +305,22 @@ fun MainContent(
             )
             if (updateBuild != null) UpdateBanner(updateBuild, updateProgress, onUpdateClick)
             HorizontalDivider()
+            if (searchOpen) {
+                SearchBox(query, onQueryChange, onCloseSearch)
+                LabelFilterRow(remember(entries) { usedLabels(entries) }, labelFilter, onLabelFilter)
+                HorizontalDivider()
+            }
+            val shown = if (searchOpen) remember(entries, query, labelFilter) { filterEntries(entries, query, labelFilter) }
+                else entries
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (entries.isEmpty()) {
+                if (searchOpen && shown.isEmpty()) {
+                    Text(
+                        "No word matches the search.",
+                        Modifier.align(Alignment.Center).padding(32.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else if (entries.isEmpty()) {
                     Text(
                         "Hold the red button and say the word.\nThe Thai text appears here.",
                         Modifier.align(Alignment.Center).padding(32.dp),
@@ -269,14 +331,14 @@ fun MainContent(
                     val listState = rememberLazyListState()
                     val scope = rememberCoroutineScope()
                     // After a new recording, show the newest entry at the top.
-                    LaunchedEffect(entries.firstOrNull()?.id) { listState.animateScrollToItem(0) }
+                    LaunchedEffect(shown.firstOrNull()?.id) { listState.animateScrollToItem(0) }
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScrollbar(listState, MaterialTheme.colorScheme.onSurfaceVariant),
                     ) {
-                        items(entries, key = { it.id }) { entry ->
+                        items(shown, key = { it.id }) { entry ->
                             EntryRow(
                                 entry,
                                 playing = entry.id == playingId,
@@ -305,58 +367,204 @@ fun MainContent(
             }
 
             HorizontalDivider()
-            // Context labels near the record button, in reach of the thumb.
-            ContextBar(
-                options = contextOptions,
-                selected = captureContext,
-                onSelect = onContextChange,
-                onEditLabels = onEditLabels,
-                onLabelMenu = onLabelMenu,
-            )
-
-            // Waveform while recording; otherwise space for short messages.
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(64.dp)
-                    .padding(horizontal = 24.dp, vertical = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (recording) {
-                    Waveform(levels, Modifier.fillMaxSize())
-                } else {
-                    message?.let {
-                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+            if (searchOpen) {
+                // Recording section, minimized while the search is open.
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (draft != null) {
+                        Text("Unsent recording", Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
+                    } else Spacer(Modifier.weight(1f))
+                    Button(onClick = onCloseSearch, modifier = Modifier.height(52.dp)) {
+                        Icon(Icons.Filled.Mic, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Close search and record")
                     }
                 }
-            }
-
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 28.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                NativeToggle(
-                    on = nativeMode,
-                    onChange = onNativeModeChange,
-                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 16.dp),
+            } else {
+                RecordSection(
+                    recording = recording, draft = draft, message = message, levels = levels,
+                    captureContext = captureContext, onContextChange = onContextChange,
+                    contextOptions = contextOptions, onEditLabels = onEditLabels, onLabelMenu = onLabelMenu,
+                    nativeMode = nativeMode, onNativeModeChange = onNativeModeChange,
+                    playingId = playingId,
+                    onStartRecording = onStartRecording, onStopRecording = onStopRecording,
+                    hasMicPermission = hasMicPermission, onRequestMicPermission = onRequestMicPermission,
+                    onSend = onSend, onDiscard = onDiscard, onPlayDraft = onPlayDraft,
+                    onTypeClick = onTypeClick, onOpenSearch = onOpenSearch,
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Labels, waveform, the two hold-to-record buttons (Thai and English) with their clips,
+ * and the bottom row: Native switch, Send, Search and Type.
+ */
+@Composable
+private fun RecordSection(
+    recording: Clip?,
+    draft: Draft?,
+    message: String?,
+    levels: List<Float>,
+    captureContext: CaptureContext,
+    onContextChange: (CaptureContext) -> Unit,
+    contextOptions: List<CaptureContext>,
+    onEditLabels: () -> Unit,
+    onLabelMenu: (CaptureContext) -> Unit,
+    nativeMode: Boolean,
+    onNativeModeChange: (Boolean) -> Unit,
+    playingId: String?,
+    onStartRecording: (Clip) -> Unit,
+    onStopRecording: () -> Unit,
+    hasMicPermission: () -> Boolean,
+    onRequestMicPermission: () -> Unit,
+    onSend: () -> Unit,
+    onDiscard: (Clip) -> Unit,
+    onPlayDraft: (Clip) -> Unit,
+    onTypeClick: () -> Unit,
+    onOpenSearch: () -> Unit,
+) {
+    // Context labels near the record buttons, in reach of the thumb.
+    ContextBar(
+        options = contextOptions,
+        selected = captureContext,
+        onSelect = onContextChange,
+        onEditLabels = onEditLabels,
+        onLabelMenu = onLabelMenu,
+    )
+
+    // Waveform while recording; otherwise space for short messages.
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .padding(horizontal = 24.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (recording != null) {
+            Waveform(levels, Modifier.fillMaxSize())
+        } else {
+            message?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+        listOf(Clip.THAI, Clip.ENGLISH).forEach { clip ->
+            val file = if (clip == Clip.THAI) draft?.thaiFile else draft?.englishFile
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 RecordButton(
-                    recording = recording,
-                    native = nativeMode,
-                    onStart = onStartRecording,
+                    title = if (clip == Clip.THAI) "Thai" else "English",
+                    recording = recording == clip,
+                    color = when {
+                        clip == Clip.ENGLISH -> EnglishTeal
+                        nativeMode -> NativeBlue
+                        else -> Color(0xFFE53935)
+                    },
+                    onStart = { onStartRecording(clip) },
                     onStop = onStopRecording,
                     hasPermission = hasMicPermission,
                     onRequestPermission = onRequestMicPermission,
                 )
-                IconButton(
-                    onClick = onTypeClick,
-                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 24.dp).size(56.dp),
-                ) {
-                    Icon(Icons.Filled.Keyboard, contentDescription = "Type a word", Modifier.size(32.dp))
+                // The recorded clip: play it, or delete it. A new press records it again.
+                Row(Modifier.height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (file != null) {
+                        val playing = playingId == "draft-${clip.name}"
+                        IconButton(onClick = { onPlayDraft(clip) }) {
+                            Icon(if (playing) Icons.Filled.Stop else Icons.Filled.PlayArrow, contentDescription = "Play")
+                        }
+                        IconButton(onClick = { onDiscard(clip) }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Delete this clip")
+                        }
+                    } else {
+                        Text(
+                            if (clip == Clip.THAI) "Hold to record" else "Optional",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
+        }
+    }
+
+    Row(
+        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        NativeToggle(on = nativeMode, onChange = onNativeModeChange)
+        Spacer(Modifier.width(12.dp))
+        Button(
+            onClick = onSend,
+            enabled = draft?.thaiFile != null && recording == null,
+            modifier = Modifier.weight(1f).height(56.dp),
+        ) {
+            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("Send", fontSize = 18.sp)
+        }
+        Spacer(Modifier.width(8.dp))
+        IconButton(onClick = onOpenSearch, modifier = Modifier.size(52.dp)) {
+            Icon(Icons.Filled.Search, contentDescription = "Search", Modifier.size(30.dp))
+        }
+        IconButton(onClick = onTypeClick, modifier = Modifier.size(52.dp)) {
+            Icon(Icons.Filled.Keyboard, contentDescription = "Type a word", Modifier.size(30.dp))
+        }
+    }
+}
+
+/** The search box at the top, with a button that closes the search. */
+@Composable
+private fun SearchBox(query: String, onQueryChange: (String) -> Unit, onClose: () -> Unit) {
+    val focus = LocalFocusManager.current
+    val requester = remember { FocusRequester() }
+    // Opening the search puts the cursor in the box and opens the keyboard.
+    LaunchedEffect(Unit) { requester.requestFocus() }
+    Row(
+        Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            singleLine = true,
+            placeholder = { Text("Search: Thai, sound or English") },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            trailingIcon = if (query.isNotEmpty()) {
+                { IconButton(onClick = { onQueryChange("") }) { Icon(Icons.Filled.Clear, contentDescription = "Clear the text") } }
+            } else null,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+            modifier = Modifier.weight(1f).focusRequester(requester),
+        )
+        IconButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = "Close search") }
+    }
+}
+
+/**
+ * One chip for each label that a word has, and "All". One tap shows the words of that
+ * label only, newest first. A tap on the selected chip, or on "All", shows every word again.
+ */
+@Composable
+private fun LabelFilterRow(labels: List<CaptureContext>, selectedId: String?, onSelect: (String?) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        FilterChip(selected = selectedId == null, onClick = { onSelect(null) }, label = { Text("All") })
+        labels.forEach { c ->
+            FilterChip(
+                selected = c.id == selectedId,
+                onClick = { onSelect(if (c.id == selectedId) null else c.id) },
+                label = { Text(c.label) },
+                leadingIcon = if (c.isLesson) {
+                    { Icon(Icons.Filled.School, contentDescription = null, Modifier.size(FilterChipDefaults.IconSize)) }
+                } else null,
+            )
         }
     }
 }
@@ -607,6 +815,7 @@ private fun Waveform(levels: List<Float>, modifier: Modifier = Modifier) {
 }
 
 private val NativeBlue = Color(0xFF1E88E5)
+private val EnglishTeal = Color(0xFF00897B)
 
 /** "Native speaker" switch: recordings and playback use the native speaker's clips. */
 @Composable
@@ -632,11 +841,12 @@ private fun NativeToggle(on: Boolean, onChange: (Boolean) -> Unit, modifier: Mod
     }
 }
 
-/** The main control: press and hold to record, release to save. */
+/** Press and hold to record one clip, release to stop. */
 @Composable
 private fun RecordButton(
+    title: String,
     recording: Boolean,
-    native: Boolean,
+    color: Color,
     onStart: () -> Unit,
     onStop: () -> Unit,
     hasPermission: () -> Boolean,
@@ -666,19 +876,12 @@ private fun RecordButton(
         animationSpec = infiniteRepeatable(tween(450), RepeatMode.Reverse), label = "scale",
     )
 
-    // Red for my own recordings, blue for a native speaker's recording.
-    val color = when {
-        native && recording -> Color(0xFF0D47A1)
-        native -> NativeBlue
-        recording -> Color(0xFFB71C1C)
-        else -> Color(0xFFE53935)
-    }
     Box(
         Modifier
-            .size(150.dp)
+            .size(116.dp)
             .scale(if (recording) scale else 1f)
             .clip(CircleShape)
-            .background(color)
+            .background(if (recording) lerp(color, Color.Black, 0.3f) else color)
             .pointerInput(Unit) {
                 detectTapGestures(onPress = {
                     if (!currentHasPermission()) {
@@ -695,12 +898,12 @@ private fun RecordButton(
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Icon(Icons.Filled.Mic, contentDescription = "Hold to record", Modifier.size(56.dp), tint = Color.White)
-            Spacer(Modifier.height(4.dp))
+            Icon(Icons.Filled.Mic, contentDescription = "Hold to record $title", Modifier.size(40.dp), tint = Color.White)
             Text(
-                if (recording) "%.1f s".format(elapsed / 1000.0) else "Hold",
+                if (recording) "%.1f s".format(elapsed / 1000.0) else title,
                 color = Color.White,
                 fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
             )
         }
     }
