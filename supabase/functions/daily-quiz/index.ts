@@ -438,7 +438,19 @@ function check(w: Word, q: Written) {
   if (q.distractors.length !== 5) throw new Error(`expected 5 distractors, got ${q.distractors.length}`);
   const all = [q.correct.thai, ...q.distractors.map((d) => d.thai)];
   if (new Set(all).size !== all.length) throw new Error("two sentences are the same");
-  if (q.distractors.some((d) => d.thai.includes(w.thai))) throw new Error("a distractor contains the word");
+  // Whole words only: เปิดคดี (open a case) is a good distractor for ปิดคดี (close a case),
+  // although its letters contain ปิดคดี.
+  const target = w.thai.replace(/\s+/g, "");
+  const hasWord = (s: Sentence) => s.words.some((_, i) => {
+    let run = "";
+    for (const x of s.words.slice(i)) {
+      run += x.thai.replace(/\s+/g, "");
+      if (run === target) return true;
+      if (run.length >= target.length) return false;
+    }
+    return false;
+  });
+  if (q.distractors.some(hasWord)) throw new Error("a distractor contains the word");
   for (const s of [q.correct, ...q.distractors]) {
     // Spaces are ignored: Thai uses them between phrases (for example after ๆ), and the
     // word list leaves them out.
@@ -454,21 +466,28 @@ type CreateOptions = {
 
 async function createQuiz(labels: string[] | null, opts: CreateOptions = {}): Promise<Quiz | null> {
   if (!USER_ID) throw new Error("secret VOCAB_USER_ID is not set");
-  const word = await chooseWord(labels, opts.itemId, opts.exclude);
-  if (!word) return null;
-
+  // If the quiz for a word fails twice, the next word in the queue is used (at most 3
+  // words), so one difficult word cannot stop the daily quiz. A given itemId has no fallback.
+  const skipped = [...(opts.exclude ?? [])];
+  let word: Word | null = null;
   let written: Written | null = null;
   let lastError: Error | null = null;
-  for (let attempt = 0; attempt < 2 && !written; attempt++) {
-    try {
-      const q = await askClaude(prompt(word), QUIZ_SCHEMA) as Written;
-      check(word, q);
-      written = q;
-    } catch (e) {
-      lastError = e as Error;
+  for (let w = 0; w < (opts.itemId ? 1 : 3) && !written; w++) {
+    word = await chooseWord(labels, opts.itemId, skipped);
+    if (!word) return null;
+    for (let attempt = 0; attempt < 2 && !written; attempt++) {
+      try {
+        const q = await askClaude(prompt(word), QUIZ_SCHEMA) as Written;
+        check(word, q);
+        written = q;
+      } catch (e) {
+        lastError = e as Error;
+        console.error(`quiz for ${word.thai} failed: ${lastError.message}`);
+      }
     }
+    skipped.push(word.id);
   }
-  if (!written) throw lastError ?? new Error("quiz could not be written");
+  if (!written || !word) throw lastError ?? new Error("quiz could not be written");
 
   const options: Option[] = [
     { ...romanized(written.correct), correct: true },
