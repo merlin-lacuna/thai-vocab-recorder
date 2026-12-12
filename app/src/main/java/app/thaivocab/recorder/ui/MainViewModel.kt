@@ -4,7 +4,7 @@ import android.app.Application
 import android.media.MediaPlayer
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import app.thaivocab.recorder.audio.WavRecorder
+import app.thaivocab.core.audio.WavRecorder
 import app.thaivocab.core.data.CaptureContext
 import app.thaivocab.core.data.ContextSetting
 import app.thaivocab.core.data.ContextCatalog
