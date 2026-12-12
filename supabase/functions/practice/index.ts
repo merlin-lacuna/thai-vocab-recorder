@@ -165,15 +165,28 @@ async function explain(item: Row, heard: string[]): Promise<string> {
     `An English speaker (male) who learns Thai tried to say this ${item.entry_type ?? "phrase"}:
 ${item.thai}${item.romanization ? ` (${item.romanization})` : ""}${item.english ? ` = ${item.english}` : ""}
 
-Speech recognition heard this instead:
-${heard.map((h) => `- ${h || "(no speech found)"}`).join("\n")}
+Speech recognition heard something else. (ElevenLabs and Paxa both listened; a service
+that is absent from this list heard the target correctly or was switched off.)
+${heard.map((h) => `- ${h}`).join("\n")}
 
-From the difference between the target and the heard text, name the most likely pronunciation
-error: which first consonant, vowel length, final sound or tone the learner probably produced
-in place of the correct one, and in which word. Write one or two short sentences in plain
-English. Write Thai sounds in the Paiboon+ romanization. When the heard text has no relation
-to the target, say that the speech was not recognised as the target. No praise and no advice
-about practice.`,
+Tell the learner, in two or three short sentences, what he most likely said wrong. Talk to
+him directly ("you"), in the simple words of a friend who speaks Thai, like this example:
+"ElevenLabs thought you said 'bpaan'. So you probably said the first sound like the p in
+'pie', but it is closer to the b in 'bucket'."
+
+Rules:
+- Start with what the service thought he said, written in the Paiboon+ romanization.
+- Then name the one sound that most likely caused it, and the word that holds the sound, and compare the sound he
+  made with the sound he needs. Use sounds in common English words for the comparison
+  ("like the p in 'pie'", "like the aw in 'saw'"), or a plain instruction for the mouth or
+  voice ("hold the vowel twice as long", "let your voice fall at the end", "stop the word
+  without releasing the last sound").
+- No terms from linguistics: do not write aspirated, unaspirated, voiced, plosive, stop,
+  final consonant, vowel length, phoneme, or tone class names. Say the same thing in everyday
+  words.
+- When the heard text has no relation to the target, say only that the service did not
+  recognise the words.
+- No praise and no advice about practice.`,
     EXPLANATION_SCHEMA,
   );
   return String(answer.explanation).trim();
@@ -201,7 +214,7 @@ async function attempt(db: SupabaseClient, row: Row, skip: string | null): Promi
       if (!result.value) return; // the service is switched off
       const match = sameText(item.thai, result.value.text);
       Object.assign(update, { [`${name}_text`]: result.value.text, [`${name}_match`]: match });
-      if (!match) mismatches.push(result.value.text);
+      if (!match) mismatches.push(`${name === "elevenlabs" ? "ElevenLabs" : "Paxa"} heard: ${result.value.text || "(no speech found)"}`);
     } else {
       update[`${name}_error`] = String(result.reason).slice(0, 300);
     }
