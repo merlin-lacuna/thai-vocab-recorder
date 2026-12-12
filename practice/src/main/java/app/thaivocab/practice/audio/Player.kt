@@ -17,6 +17,9 @@ class Player(private val onError: (String) -> Unit = {}) {
     private val main = Handler(Looper.getMainLooper())
     private var track: AudioTrack? = null
 
+    /** The second sound of [playTogether]. */
+    private var second: AudioTrack? = null
+
     /** Number of the current play call. A callback of an older call does nothing. */
     private var generation = 0
 
@@ -46,6 +49,31 @@ class Player(private val onError: (String) -> Unit = {}) {
         next(0)
     }
 
+    /**
+     * Plays [a] and [b] at the same moment, each at its own speed without a change of pitch
+     * and at a lower volume. [onDone] runs after the last sample of the clip that ends last.
+     */
+    fun playTogether(a: FloatArray, speedA: Float, b: FloatArray, speedB: Float, onDone: () -> Unit = {}) {
+        stop()
+        if (a.isEmpty() || b.isEmpty()) { start(if (a.isEmpty()) b else a, if (a.isEmpty()) speedB else speedA, generation, onDone); return }
+        val gen = generation
+        try {
+            val first = build(a, speedA).also { track = it }
+            val other = build(b, speedB).also { second = it }
+            first.setVolume(TOGETHER_VOLUME)
+            other.setVolume(TOGETHER_VOLUME)
+            first.play()
+            other.play()
+            val ms = maxOf(a.size * 1000L / RATE / speedA, b.size * 1000L / RATE / speedB).toLong()
+            main.postDelayed({
+                if (gen == generation) { releaseTrack(); onDone() }
+            }, ms + 150)
+        } catch (e: RuntimeException) {
+            releaseTrack()
+            main.post { if (gen == generation) { onError(FAILED); onDone() } }
+        }
+    }
+
     /** Stops the sound. The `onDone` of the stopped call does not run. */
     fun stop() {
         generation++
@@ -57,11 +85,12 @@ class Player(private val onError: (String) -> Unit = {}) {
     fun release() = stop()
 
     private fun releaseTrack() {
-        track?.let { t ->
+        for (t in listOfNotNull(track, second)) {
             runCatching { t.pause(); t.flush() }
             t.release()
         }
         track = null
+        second = null
     }
 
     private fun start(clip: FloatArray, speed: Float, gen: Int, onDone: () -> Unit) {
@@ -75,32 +104,9 @@ class Player(private val onError: (String) -> Unit = {}) {
                 onDone()
             }
         }
-        // A float sample has 4 bytes. A long clip is played as 16-bit samples: half the memory.
-        val pcm16 = if (clip.size > LONG_CLIP_SECONDS * RATE) toPcm16(clip) else null
         try {
-            val t = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(if (pcm16 != null) AudioFormat.ENCODING_PCM_16BIT else AudioFormat.ENCODING_PCM_FLOAT)
-                        .setSampleRate(RATE)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build()
-                )
-                .setTransferMode(AudioTrack.MODE_STATIC)
-                .setBufferSizeInBytes(clip.size * (if (pcm16 != null) Short.SIZE_BYTES else Float.SIZE_BYTES))
-                .build()
+            val t = build(clip, speed)
             track = t
-            val written = if (pcm16 != null) t.write(pcm16, 0, pcm16.size, AudioTrack.WRITE_BLOCKING)
-            else t.write(clip, 0, clip.size, AudioTrack.WRITE_BLOCKING)
-            // A negative number is an error code of AudioTrack.
-            if (written < 0) throw IllegalStateException("AudioTrack.write returned $written")
-            t.playbackParams = PlaybackParams().setSpeed(speed).setPitch(1f)
             t.setNotificationMarkerPosition(clip.size)
             t.setPlaybackPositionUpdateListener(object : AudioTrack.OnPlaybackPositionUpdateListener {
                 override fun onMarkerReached(track: AudioTrack?) = finish.run()
@@ -131,7 +137,46 @@ class Player(private val onError: (String) -> Unit = {}) {
         }
     }
 
+    /**
+     * Makes the audio output for [clip] with the samples written and the speed set; `play()`
+     * starts it. Throws a RuntimeException when the audio output refuses the clip or the speed.
+     */
+    private fun build(clip: FloatArray, speed: Float): AudioTrack {
+        // A float sample has 4 bytes. A long clip is played as 16-bit samples: half the memory.
+        val pcm16 = if (clip.size > LONG_CLIP_SECONDS * RATE) toPcm16(clip) else null
+        val t = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(if (pcm16 != null) AudioFormat.ENCODING_PCM_16BIT else AudioFormat.ENCODING_PCM_FLOAT)
+                    .setSampleRate(RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            .setTransferMode(AudioTrack.MODE_STATIC)
+            .setBufferSizeInBytes(clip.size * (if (pcm16 != null) Short.SIZE_BYTES else Float.SIZE_BYTES))
+            .build()
+        try {
+            val written = if (pcm16 != null) t.write(pcm16, 0, pcm16.size, AudioTrack.WRITE_BLOCKING)
+            else t.write(clip, 0, clip.size, AudioTrack.WRITE_BLOCKING)
+            // A negative number is an error code of AudioTrack.
+            if (written < 0) throw IllegalStateException("AudioTrack.write returned $written")
+            t.playbackParams = PlaybackParams().setSpeed(speed).setPitch(1f)
+        } catch (e: RuntimeException) {
+            t.release()
+            throw e
+        }
+        return t
+    }
+
     companion object {
+        /** The volume of each clip in [playTogether]. */
+        const val TOGETHER_VOLUME = 0.8f
         /** The text for [onError]. */
         const val FAILED = "Playback failed."
         /** Clips longer than this are played as 16-bit samples. */

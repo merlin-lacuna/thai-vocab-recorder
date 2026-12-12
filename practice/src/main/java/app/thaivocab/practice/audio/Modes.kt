@@ -48,3 +48,31 @@ fun parts(
             listOf(it.model to speedFor(it.model, it), it.user to speedFor(it.user, it))
         }
 }
+
+/** What the "Overlay" button plays: both clips start at the same moment, [me] at [meSpeed]. */
+class OverlayPlan(val thai: FloatArray, val me: FloatArray, val meSpeed: Float)
+
+/** Sound kept before the first word and after the last word of an overlay clip, in seconds. */
+const val OVERLAY_LEAD = 0.05
+const val OVERLAY_TAIL = 0.15
+
+/**
+ * The clips for "Overlay".
+ * With word times for both clips: each clip is cut from the start of its first word to the
+ * end of its last word (plus [OVERLAY_LEAD] and [OVERLAY_TAIL]), so a sound before the first
+ * word (a breath, a sigh) is not played and both first words start together. [OverlayPlan.meSpeed]
+ * is the speed at which the user's words last as long as the model's words, limited to 0.6..1.6.
+ * Without word times: the clips without leading silence, at normal speed.
+ */
+fun overlay(
+    thai: Clip, me: Clip,
+    thaiTimes: List<Pair<Double, Double>>? = null, meTimes: List<Pair<Double, Double>>? = null,
+): OverlayPlan {
+    if (thaiTimes.isNullOrEmpty() || meTimes.isNullOrEmpty()) return OverlayPlan(thai.trimmed, me.trimmed, 1f)
+    fun cut(clip: Clip, times: List<Pair<Double, Double>>) =
+        slice(clip.full, RATE, times.first().first - OVERLAY_LEAD, times.last().second + OVERLAY_TAIL)
+    val thaiSeconds = thaiTimes.last().second - thaiTimes.first().first
+    val meSeconds = meTimes.last().second - meTimes.first().first
+    val speed = if (thaiSeconds > 0.0 && meSeconds > 0.0) (meSeconds / thaiSeconds).toFloat().coerceIn(0.6f, 1.6f) else 1f
+    return OverlayPlan(cut(thai, thaiTimes), cut(me, meTimes), speed)
+}

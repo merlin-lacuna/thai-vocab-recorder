@@ -18,6 +18,7 @@ import app.thaivocab.practice.audio.Mode
 import app.thaivocab.practice.audio.Player
 import app.thaivocab.practice.audio.decode
 import app.thaivocab.practice.audio.parts
+import app.thaivocab.practice.audio.overlay
 import app.thaivocab.practice.audio.wordByWordAvailable
 import app.thaivocab.practice.pickNext
 import kotlinx.coroutines.CancellationException
@@ -290,9 +291,14 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
         val thai = thai ?: return
         val me = me ?: thai.takeIf { mode == Mode.THAI } ?: return
         if (mode == Mode.WORD_BY_WORD && !r.canWordByWord) return
-        val sounds = parts(mode, thai, me, r.item.modelWordTimes, work?.result?.wordTimes)
         updateRound { it.copy(playing = mode, note = null) }
-        player.playSequence(sounds) { updateRound { it.copy(playing = null) } }
+        val done = { updateRound { it.copy(playing = null) } }
+        if (mode == Mode.OVERLAY) {
+            val plan = overlay(thai, me, r.item.modelWordTimes, work?.result?.wordTimes)
+            player.playTogether(plan.thai, 1f, plan.me, plan.meSpeed) { done() }
+        } else {
+            player.playSequence(parts(mode, thai, me, r.item.modelWordTimes, work?.result?.wordTimes)) { done() }
+        }
     }
 
     override fun recordStart() {

@@ -97,4 +97,27 @@ class ModesTest {
         assertFalse(wordByWordAvailable(2, two, null))
         assertFalse(wordByWordAvailable(2, two, two.take(1)))
     }
+
+    @Test fun `overlay with word times starts both clips at the first word and matches the speed`() {
+        // Model: a sigh at 0.1 s, words from 1.0 s to 2.0 s. User: words from 0.5 s to 2.0 s.
+        val thai = Clip(FloatArray(3 * RATE).also { it[RATE / 10] = 0.5f; it[RATE] = 0.9f })
+        val me = Clip(FloatArray(3 * RATE).also { it[RATE / 2] = 0.8f })
+        val plan = overlay(thai, me, listOf(1.0 to 1.4, 1.4 to 2.0), listOf(0.5 to 1.2, 1.2 to 2.0))
+        val lead = (OVERLAY_LEAD * RATE).toInt()
+        assertEquals(0.9f, plan.thai[lead], 0f)   // the first word, not the sigh
+        assertEquals(0.8f, plan.me[lead], 0f)
+        assertEquals(((1.0 + OVERLAY_LEAD + OVERLAY_TAIL) * RATE).toInt(), plan.thai.size)
+        assertEquals(1.5f, plan.meSpeed, 0.001f)  // 1.5 s of speech in the time of 1.0 s
+    }
+
+    @Test fun `overlay limits the speed and works without word times`() {
+        val thai = Clip(FloatArray(RATE).also { it[RATE / 2] = 0.9f })
+        val me = Clip(FloatArray(RATE).also { it[RATE / 4] = 0.8f })
+        assertEquals(1.6f, overlay(thai, me, listOf(0.0 to 0.2), listOf(0.0 to 0.9)).meSpeed, 0f)
+        assertEquals(0.6f, overlay(thai, me, listOf(0.0 to 0.9), listOf(0.0 to 0.2)).meSpeed, 0f)
+        val plain = overlay(thai, me, null, listOf(0.0 to 0.5))
+        assertEquals(1f, plain.meSpeed, 0f)
+        assertEquals(thai.trimmed.size, plain.thai.size)
+        assertEquals(me.trimmed.size, plain.me.size)
+    }
 }
