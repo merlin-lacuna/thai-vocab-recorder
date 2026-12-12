@@ -156,6 +156,20 @@ class VocabStore private constructor(context: Context) :
         refresh()
     }
 
+    /** Saves all [entries] in one transaction: either all rows are saved, or none. */
+    @Synchronized
+    fun insertAll(entries: List<VocabEntry>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (entry in entries) db.insertOrThrow("entries", null, entry.toValues())
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        refresh()
+    }
+
     @Synchronized
     fun get(id: String): VocabEntry? =
         readableDatabase.query("entries", null, "id = ?", arrayOf(id), null, null, null)

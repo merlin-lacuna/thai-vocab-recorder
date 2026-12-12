@@ -228,34 +228,40 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun saveSign() {
         if (signSaveJob?.isActive == true) return // a second tap on Save while the first one works
         val s = _sign.value ?: return
+        val photo = s.photo
         val chosen = s.selected.sorted().mapNotNull { s.phrases.getOrNull(it) }
         if (chosen.isEmpty()) return
         val context = contextSetting.current.value
         val dir = File(getApplication<Application>().filesDir, "handwriting")
         signSaveJob = viewModelScope.launch {
+            val files = mutableListOf<File>()
             try {
                 withContext(Dispatchers.IO) {
                     val now = System.currentTimeMillis()
-                    chosen.forEachIndexed { n, phrase ->
+                    val rows = chosen.mapIndexed { n, phrase ->
                         val id = UUID.randomUUID().toString()
                         val file = File(dir, "$id.png")
-                        signReader.saveCutOut(s.photo, phrase.box, file)
+                        files += file
+                        signReader.saveCutOut(photo, phrase.box, file)
                         // The list shows the newest word first: the first phrase gets the latest
                         // time, so the words are in the list in the order of the sign.
                         val time = now + (chosen.size - 1 - n)
-                        store.insert(
-                            VocabEntry(
-                                id = id, thai = phrase.thai, alternatives = emptyList(), notes = null,
-                                audioFile = null, capturedAt = time, updatedAt = time, context = context,
-                                source = "phone_sign", imageFile = file.absolutePath, imagesUploaded = false,
-                                transcription = Transcription.MANUAL, dirty = true, audioUploaded = false,
-                                deleted = false,
-                            )
+                        VocabEntry(
+                            id = id, thai = phrase.thai, alternatives = emptyList(), notes = null,
+                            audioFile = null, capturedAt = time, updatedAt = time, context = context,
+                            source = "phone_sign", imageFile = file.absolutePath, imagesUploaded = false,
+                            transcription = Transcription.MANUAL, dirty = true, audioUploaded = false,
+                            deleted = false,
                         )
                     }
+                    // One transaction: after an error no row is saved, so a second tap on Save
+                    // does not make duplicates.
+                    store.insertAll(rows)
                 }
-            } catch (e: IOException) {
-                showMessage("Cannot save the picture: ${e.message}")
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                files.forEach { it.delete() }
+                showMessage("Cannot save: ${e.message ?: e.javaClass.simpleName}")
                 return@launch
             }
             contextSetting.touch()

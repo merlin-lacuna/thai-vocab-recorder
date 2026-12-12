@@ -201,6 +201,7 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
         onSave = vm::saveSign,
         onRetry = vm::retrySign,
         onClose = vm::closeSign,
+        message = message,
     ) else MainContent(
         entries = entries,
         recording = recording,

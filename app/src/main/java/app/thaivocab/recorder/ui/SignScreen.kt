@@ -60,6 +60,7 @@ private val SelectedBlue = Color(0xFF1E88E5)
  * The Sign screen: the photo with a box around each phrase that the server found, and a
  * list of the phrases below. A tap on a box or on a list row selects the phrase or removes
  * the selection. "Save" saves the selected phrases; Back closes the screen without saving.
+ * [message]: a short message from the view model, shown above the Save button.
  */
 @Composable
 fun SignScreen(
@@ -68,6 +69,7 @@ fun SignScreen(
     onSave: () -> Unit,
     onRetry: () -> Unit,
     onClose: () -> Unit,
+    message: String? = null,
 ) {
     BackHandler(onBack = onClose)
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -105,6 +107,11 @@ fun SignScreen(
             }
 
             HorizontalDivider()
+            // A short message, for example when the phrases could not be saved.
+            message?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp))
+            }
             val n = state.selected.size
             Button(
                 onClick = onSave,
