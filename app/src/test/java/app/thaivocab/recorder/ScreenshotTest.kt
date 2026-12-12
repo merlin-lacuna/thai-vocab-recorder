@@ -6,6 +6,7 @@ import app.thaivocab.recorder.ui.PreviewDraft
 import app.thaivocab.recorder.ui.PreviewEmpty
 import app.thaivocab.recorder.ui.PreviewSearch
 import app.thaivocab.recorder.ui.PreviewList
+import app.thaivocab.recorder.ui.PreviewPhotoMode
 import app.thaivocab.recorder.ui.PreviewListDark
 import app.thaivocab.recorder.ui.PreviewRecording
 import org.junit.Rule
@@ -26,4 +27,5 @@ class ScreenshotTest {
     @Test fun firstStart() = paparazzi.snapshot { PreviewEmpty() }
     @Test fun draft() = paparazzi.snapshot { PreviewDraft() }
     @Test fun search() = paparazzi.snapshot { PreviewSearch() }
+    @Test fun photoMode() = paparazzi.snapshot { PreviewPhotoMode() }
 }

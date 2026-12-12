@@ -42,6 +42,10 @@ object SampleData {
         entry("5", "ห้ามจอดรถ", notes = "sign on the gate", minutesAgo = 120, transcription = Transcription.MANUAL, audio = false),
         entry("6", "อร่อยมาก", listOf("อร่อย มาก"), minutesAgo = 300, context = CaptureContext.KRU_BOOM),
     )
+
+    /** A word saved from a photo of a sign. The picture file does not exist here: the frame is empty. */
+    val signEntry = entry("7", "ร้านกาแฟสด", minutesAgo = 1, transcription = Transcription.MANUAL, audio = false)
+        .copy(source = "phone_sign", imageFile = "/sample/sign.png", romanization = "ráan-gaa-fae sòt", english = "fresh coffee shop")
 }
 
 @Preview(name = "List", showBackground = true, heightDp = 780, widthDp = 412)
@@ -102,5 +106,15 @@ fun PreviewSearch() = ThaiVocabTheme(darkTheme = false) {
         entries = SampleData.entries, recording = null, message = null, connected = true, syncError = null,
         searchOpen = true, query = "", labelFilter = CaptureContext.KRU_BOOM.id,
         draft = Draft("d", thaiFile = "/sample/d.wav", englishFile = null, native = false),
+    )
+}
+
+@Preview(name = "Photo mode", showBackground = true, heightDp = 780, widthDp = 412)
+@Composable
+fun PreviewPhotoMode() = ThaiVocabTheme(darkTheme = false) {
+    MainContent(
+        entries = listOf(SampleData.signEntry) + SampleData.entries.drop(1),
+        recording = null, message = null, connected = true, syncError = null,
+        photoMode = true,
     )
 }

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -61,6 +62,7 @@ fun EditDialog(
     onRemoveNativeClip: () -> Unit = {},
     onPlayEnglish: () -> Unit = {},
     onRemoveEnglishClip: () -> Unit = {},
+    onRemovePicture: () -> Unit = {},
 ) {
     var thai by remember { mutableStateOf(entry.thai.orEmpty()) }
     var confirmRemove by remember { mutableStateOf<String?>(null) }
@@ -80,6 +82,11 @@ fun EditDialog(
         },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
+                // The picture that the word came from (a cut-out of a sign).
+                entry.imageFile?.let { path ->
+                    PictureThumb(path, Modifier.fillMaxWidth().heightIn(max = 120.dp))
+                    Spacer(Modifier.height(8.dp))
+                }
                 OutlinedTextField(
                     value = thai, onValueChange = { thai = it },
                     label = { Text("Thai") },
@@ -136,6 +143,14 @@ fun EditDialog(
                         if (confirmRemove == "native") onRemoveNativeClip() else confirmRemove = "native"
                     }) {
                         Text(if (confirmRemove == "native") "Really remove native clip?" else "Remove native clip",
+                            color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                if (entry.imageFile != null) {
+                    TextButton(onClick = {
+                        if (confirmRemove == "picture") onRemovePicture() else confirmRemove = "picture"
+                    }) {
+                        Text(if (confirmRemove == "picture") "Really remove the picture?" else "Remove picture",
                             color = MaterialTheme.colorScheme.error)
                     }
                 }

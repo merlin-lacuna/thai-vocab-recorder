@@ -122,6 +122,20 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import app.thaivocab.core.data.filterEntries
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import java.io.File
 import app.thaivocab.core.data.usedLabels
 
 @Composable
@@ -140,6 +154,8 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
     val contextOptions by vm.contextOptions.collectAsStateWithLifecycle()
     val customContexts by vm.customContexts.collectAsStateWithLifecycle()
     val draft by vm.draft.collectAsStateWithLifecycle()
+    val photoMode by vm.photoMode.collectAsStateWithLifecycle()
+    val sign by vm.sign.collectAsStateWithLifecycle()
     var showLabels by remember { mutableStateOf(false) }
     var labelMenu by remember { mutableStateOf<CaptureContext?>(null) }
     // Search: closing it clears the search text and the label filter, so the full list returns.
@@ -162,8 +178,24 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!granted) vm.showMessage("Microphone permission is needed")
     }
+    // Photo mode: the system camera writes into a file of the app; the photo picker returns a URI.
+    var cameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        if (ok) cameraUri?.let(vm::openSign)
+    }
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        uri?.let(vm::openSign)
+    }
 
-    MainContent(
+    // The Sign screen covers the main screen while it is open.
+    val signState = sign
+    if (signState != null) SignScreen(
+        state = signState,
+        onToggle = vm::toggleSignPhrase,
+        onSave = vm::saveSign,
+        onRetry = vm::retrySign,
+        onClose = vm::closeSign,
+    ) else MainContent(
         entries = entries,
         recording = recording,
         draft = draft,
@@ -204,6 +236,14 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
         },
         onRequestMicPermission = { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
         onTypeClick = { typing = true },
+        photoMode = photoMode,
+        onPhotoModeChange = vm::setPhotoMode,
+        onCameraClick = {
+            val uri = vm.signReader.newCameraTarget()
+            cameraUri = uri
+            camera.launch(uri)
+        },
+        onGalleryClick = { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
     )
 
     editing?.let { entry ->
@@ -219,6 +259,7 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
             onRemoveNativeClip = { vm.removeNativeClip(entry); editing = null },
             onPlayEnglish = { vm.playEnglish(entry) },
             onRemoveEnglishClip = { vm.removeEnglishClip(entry); editing = null },
+            onRemovePicture = { vm.removePicture(entry); editing = null },
         )
     }
     if (typing) {
@@ -289,6 +330,10 @@ fun MainContent(
     onCloseSearch: () -> Unit = {},
     onQueryChange: (String) -> Unit = {},
     onLabelFilter: (String?) -> Unit = {},
+    photoMode: Boolean = false,
+    onPhotoModeChange: (Boolean) -> Unit = {},
+    onCameraClick: () -> Unit = {},
+    onGalleryClick: () -> Unit = {},
 ) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
@@ -393,6 +438,8 @@ fun MainContent(
                     hasMicPermission = hasMicPermission, onRequestMicPermission = onRequestMicPermission,
                     onSend = onSend, onDiscard = onDiscard, onPlayDraft = onPlayDraft,
                     onTypeClick = onTypeClick, onOpenSearch = onOpenSearch,
+                    photoMode = photoMode, onPhotoModeChange = onPhotoModeChange,
+                    onCameraClick = onCameraClick, onGalleryClick = onGalleryClick,
                 )
             }
         }
@@ -400,8 +447,10 @@ fun MainContent(
 }
 
 /**
- * Labels, waveform, the two hold-to-record buttons (Thai and English) with their clips,
- * and the bottom row: Native switch, Send, Search and Type.
+ * The Voice / Photo switch, labels, waveform, the two hold-to-record buttons (Thai and
+ * English) with their clips, and the bottom row: Native switch, Send, Search and Type.
+ * In Photo mode: the camera and gallery buttons instead of the record buttons, and the
+ * bottom row has only Search and Type.
  */
 @Composable
 private fun RecordSection(
@@ -426,7 +475,13 @@ private fun RecordSection(
     onPlayDraft: (Clip) -> Unit,
     onTypeClick: () -> Unit,
     onOpenSearch: () -> Unit,
+    photoMode: Boolean = false,
+    onPhotoModeChange: (Boolean) -> Unit = {},
+    onCameraClick: () -> Unit = {},
+    onGalleryClick: () -> Unit = {},
 ) {
+    ModeSwitch(photoMode, onPhotoModeChange)
+
     // Context labels near the record buttons, in reach of the thumb.
     ContextBar(
         options = contextOptions,
@@ -444,7 +499,7 @@ private fun RecordSection(
             .padding(horizontal = 24.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
-        if (recording != null) {
+        if (recording != null && !photoMode) {
             Waveform(levels, Modifier.fillMaxSize())
         } else {
             message?.let {
@@ -453,7 +508,21 @@ private fun RecordSection(
         }
     }
 
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+    if (photoMode) {
+        // Same height as the record buttons with their clip row, so the layout does not move.
+        Row(
+            Modifier.fillMaxWidth().height(164.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Spacer(Modifier.width(52.dp + 24.dp)) // keeps the camera button in the centre
+            CameraButton(onClick = onCameraClick)
+            Spacer(Modifier.width(24.dp))
+            IconButton(onClick = onGalleryClick, modifier = Modifier.size(52.dp)) {
+                Icon(Icons.Filled.PhotoLibrary, contentDescription = "Choose a photo", Modifier.size(30.dp))
+            }
+        }
+    } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
         listOf(Clip.THAI, Clip.ENGLISH).forEach { clip ->
             val file = if (clip == Clip.THAI) draft?.thaiFile else draft?.englishFile
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -496,23 +565,67 @@ private fun RecordSection(
         Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        NativeToggle(on = nativeMode, onChange = onNativeModeChange)
-        Spacer(Modifier.width(12.dp))
-        Button(
-            onClick = onSend,
-            enabled = draft?.thaiFile != null && recording == null,
-            modifier = Modifier.weight(1f).height(56.dp),
-        ) {
-            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null)
+        if (photoMode) {
+            Spacer(Modifier.weight(1f).height(56.dp))
+        } else {
+            NativeToggle(on = nativeMode, onChange = onNativeModeChange)
+            Spacer(Modifier.width(12.dp))
+            Button(
+                onClick = onSend,
+                enabled = draft?.thaiFile != null && recording == null,
+                modifier = Modifier.weight(1f).height(56.dp),
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Send", fontSize = 18.sp)
+            }
             Spacer(Modifier.width(8.dp))
-            Text("Send", fontSize = 18.sp)
         }
-        Spacer(Modifier.width(8.dp))
         IconButton(onClick = onOpenSearch, modifier = Modifier.size(52.dp)) {
             Icon(Icons.Filled.Search, contentDescription = "Search", Modifier.size(30.dp))
         }
         IconButton(onClick = onTypeClick, modifier = Modifier.size(52.dp)) {
             Icon(Icons.Filled.Keyboard, contentDescription = "Type a word", Modifier.size(30.dp))
+        }
+    }
+}
+
+/** "Voice / Photo" switch: the main button records a clip, or takes a photo of a sign. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ModeSwitch(photoMode: Boolean, onChange: (Boolean) -> Unit) {
+    Box(Modifier.fillMaxWidth().padding(top = 12.dp), contentAlignment = Alignment.Center) {
+        SingleChoiceSegmentedButtonRow {
+            SegmentedButton(
+                selected = !photoMode,
+                onClick = { onChange(false) },
+                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                icon = { SegmentedButtonDefaults.Icon(!photoMode) { Icon(Icons.Filled.Mic, null, Modifier.size(18.dp)) } },
+            ) { Text("Voice") }
+            SegmentedButton(
+                selected = photoMode,
+                onClick = { onChange(true) },
+                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                icon = { SegmentedButtonDefaults.Icon(photoMode) { Icon(Icons.Filled.PhotoCamera, null, Modifier.size(18.dp)) } },
+            ) { Text("Photo") }
+        }
+    }
+}
+
+/** Round button that opens the system camera, for a photo of a sign. */
+@Composable
+private fun CameraButton(onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(96.dp)
+            .clip(CircleShape)
+            .background(Color(0xFFE53935))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Icon(Icons.Filled.PhotoCamera, contentDescription = "Take a photo of a sign", Modifier.size(36.dp), tint = Color.White)
+            Text("Photo", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
         }
     }
 }
@@ -693,6 +806,10 @@ private fun EntryRow(
             .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        entry.imageFile?.let { path ->
+            PictureThumb(path, Modifier.size(width = 72.dp, height = 48.dp))
+            Spacer(Modifier.width(12.dp))
+        }
         Column(Modifier.weight(1f)) {
             when {
                 entry.thai != null -> Text(entry.thai.orEmpty(), fontSize = 26.sp, fontWeight = FontWeight.Medium)
@@ -783,6 +900,25 @@ private fun EntryRow(
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * The picture of a word (a cut-out of a sign), or an empty frame while the file is not
+ * on the phone yet.
+ */
+@Composable
+fun PictureThumb(path: String, modifier: Modifier = Modifier) {
+    // The file can arrive later (download from the server), so the length is part of the key.
+    val length = File(path).length()
+    val bitmap = remember(path, length) {
+        if (length > 0) runCatching { BitmapFactory.decodeFile(path) }.getOrNull() else null
+    }
+    Box(modifier.border(1.dp, MaterialTheme.colorScheme.outline), contentAlignment = Alignment.Center) {
+        if (bitmap != null) {
+            Image(bitmap.asImageBitmap(), contentDescription = "Picture of the sign",
+                contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
         }
     }
 }
