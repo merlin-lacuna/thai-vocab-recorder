@@ -1,7 +1,9 @@
 package app.thaivocab.recorder.ui
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.media.MediaPlayer
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.thaivocab.core.audio.WavRecorder
@@ -13,9 +15,12 @@ import app.thaivocab.core.data.Transcription
 import app.thaivocab.core.data.VocabEntry
 import app.thaivocab.core.data.VocabStore
 import app.thaivocab.core.sync.Connection
+import app.thaivocab.core.sync.HttpException
 import app.thaivocab.core.sync.SupabaseConfig
 import app.thaivocab.core.sync.SyncWorker
 import app.thaivocab.core.update.Updater
+import app.thaivocab.recorder.sign.SignPhrase
+import app.thaivocab.recorder.sign.SignReader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -26,6 +31,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 
 /** The two clips of a new word. */
@@ -39,6 +45,18 @@ data class Draft(val id: String, val thaiFile: String?, val englishFile: String?
         null -> this
     }
 }
+
+/**
+ * The Sign screen: the photo, the phrases that the server read on it, and the phrases that
+ * the user selected (indexes in [phrases]). [reading]: the server has not answered yet.
+ */
+data class SignState(
+    val photo: Bitmap,
+    val reading: Boolean = true,
+    val phrases: List<SignPhrase> = emptyList(),
+    val selected: Set<Int> = emptySet(),
+    val error: String? = null,
+)
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val store = VocabStore.get(app)
@@ -130,6 +148,116 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setNativeMode(value: Boolean) = contextSetting.setNative(value)
 
     fun recheckContext() = contextSetting.recheck()
+
+    // Photo mode: the main button takes a photo of a sign instead of recording a clip.
+    private val modePrefs = app.getSharedPreferences("capture_mode", android.content.Context.MODE_PRIVATE)
+    private val _photoMode = MutableStateFlow(modePrefs.getBoolean("photo", false))
+    val photoMode: StateFlow<Boolean> = _photoMode.asStateFlow()
+
+    fun setPhotoMode(value: Boolean) {
+        _photoMode.value = value
+        modePrefs.edit().putBoolean("photo", value).apply()
+    }
+
+    val signReader = SignReader(app)
+
+    /** The Sign screen, or null when the screen is closed. */
+    private val _sign = MutableStateFlow<SignState?>(null)
+    val sign: StateFlow<SignState?> = _sign.asStateFlow()
+
+    /** Opens the Sign screen with the photo at [uri] and sends the photo to the server. */
+    fun openSign(uri: Uri) {
+        viewModelScope.launch {
+            val photo = try {
+                signReader.load(uri)
+            } catch (e: Exception) {
+                showMessage("Cannot open the photo: ${e.message}")
+                return@launch
+            }
+            readSign(photo)
+        }
+    }
+
+    /** Sends the current photo to the server again. */
+    fun retrySign() {
+        val photo = _sign.value?.photo ?: return
+        viewModelScope.launch { readSign(photo) }
+    }
+
+    private suspend fun readSign(photo: Bitmap) {
+        _sign.value = SignState(photo)
+        val next = try {
+            val phrases = signReader.read(photo)
+            SignState(photo, reading = false, phrases = phrases,
+                error = if (phrases.isEmpty()) "No Thai text found" else null)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            val text = if (e is IOException && e !is HttpException) "No internet connection." else e.message
+            SignState(photo, reading = false, error = text ?: "Cannot read the sign")
+        }
+        // The user can close the screen while the server works: then the answer is not shown.
+        if (_sign.value?.photo === photo) _sign.value = next
+    }
+
+    /** Selects the phrase, or removes the selection. */
+    fun toggleSignPhrase(index: Int) {
+        val s = _sign.value ?: return
+        _sign.value = s.copy(selected = if (index in s.selected) s.selected - index else s.selected + index)
+    }
+
+    fun closeSign() {
+        _sign.value = null
+    }
+
+    private var signSaveJob: Job? = null
+
+    /** Saves one word per selected phrase, each with a cut-out of the sign, and closes the screen. */
+    fun saveSign() {
+        if (signSaveJob?.isActive == true) return // a second tap on Save while the first one works
+        val s = _sign.value ?: return
+        val chosen = s.selected.sorted().mapNotNull { s.phrases.getOrNull(it) }
+        if (chosen.isEmpty()) return
+        val context = contextSetting.current.value
+        val dir = File(getApplication<Application>().filesDir, "handwriting")
+        signSaveJob = viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val now = System.currentTimeMillis()
+                    chosen.forEachIndexed { n, phrase ->
+                        val id = UUID.randomUUID().toString()
+                        val file = File(dir, "$id.png")
+                        signReader.saveCutOut(s.photo, phrase.box, file)
+                        // The list shows the newest word first: the first phrase gets the latest
+                        // time, so the words are in the list in the order of the sign.
+                        val time = now + (chosen.size - 1 - n)
+                        store.insert(
+                            VocabEntry(
+                                id = id, thai = phrase.thai, alternatives = emptyList(), notes = null,
+                                audioFile = null, capturedAt = time, updatedAt = time, context = context,
+                                source = "phone_sign", imageFile = file.absolutePath, imagesUploaded = false,
+                                transcription = Transcription.MANUAL, dirty = true, audioUploaded = false,
+                                deleted = false,
+                            )
+                        )
+                    }
+                }
+            } catch (e: IOException) {
+                showMessage("Cannot save the picture: ${e.message}")
+                return@launch
+            }
+            contextSetting.touch()
+            SyncWorker.schedule(getApplication())
+            closeSign()
+        }
+    }
+
+    /** Removes the picture (the cut-out of a sign) from the word; the word itself stays. */
+    fun removePicture(entry: VocabEntry) {
+        entry.imageFile?.let { File(it).delete() }
+        entry.englishImageFile?.let { File(it).delete() }
+        store.update(entry.copy(imageFile = null, englishImageFile = null, imagesUploaded = true, imageCleared = true))
+        SyncWorker.schedule(getApplication())
+    }
 
     private var pressedAt = 0L
     private var tailJob: Job? = null
