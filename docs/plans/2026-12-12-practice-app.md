@@ -31,6 +31,29 @@ git checkout -b practice-app
 
 ---
 
+## Changes after Task 1 (2026-12-12)
+
+Task 1 is done; the results are in `2026-12-12-practice-app-stt-findings.md`. The user
+accepted these changes. Where a task below differs, this section is correct.
+
+- **Word split and word timings come from Paxa.** Paxa returns whole Thai words with
+  times. `prepare` transcribes the model recording with Paxa; when the text is the item's
+  text, the Paxa words become `word_split` and their times become `native_word_times`.
+  Otherwise `word_split` holds the whole text as one entry, and the app offers no "Word by
+  word" playback for the item. There is no Claude call for the word split.
+- **Attempt word timings:** the Paxa words when Paxa heard the target text; otherwise the
+  ElevenLabs characters; otherwise the Paxa words of the different text. One function,
+  `wordTimes(words, pieces)`, handles characters and words.
+- **The comparison treats the repetition mark `ๆ` as the repeated word.**
+- **Paxa limits the user's current plan to 10 requests per minute.** `paxaStt` waits and
+  tries again after a 429 answer, at most three tries.
+- **Tests run on Node 24, not Deno** (Deno is not installed):
+  `node --test supabase/functions/_shared/compare_test.ts supabase/functions/_shared/wordtimes_test.ts`.
+  The test script runs with `node scripts/stt_spike.ts <clips>`.
+- Tasks 1 to 5 are done (commits `22af926`, `46a5f79`). The deploy (Task 5, Step 5) is open.
+
+---
+
 ## Phase 1: Check the timestamps (decision gate)
 
 ### Task 1: Timestamp test script
