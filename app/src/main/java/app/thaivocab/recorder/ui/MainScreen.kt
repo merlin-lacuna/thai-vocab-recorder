@@ -123,6 +123,12 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import app.thaivocab.core.data.filterEntries
 import android.graphics.BitmapFactory
+import android.graphics.Bitmap
+import android.util.LruCache
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import android.net.Uri
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.compose.foundation.Image
@@ -905,22 +911,63 @@ private fun EntryRow(
 }
 
 /**
- * The picture of a word (a cut-out of a sign), or an empty frame while the file is not
- * on the phone yet.
+ * The picture of a word (a cut-out of a sign) on a white background, or an empty white
+ * frame while the file is not on the phone yet. The white background is necessary because
+ * handwriting pictures from the Boox are black ink on a transparent background.
+ * The file is decoded on a background thread, at about the size of the frame.
  */
 @Composable
 fun PictureThumb(path: String, modifier: Modifier = Modifier) {
-    // The file can arrive later (download from the server), so the length is part of the key.
-    val length = File(path).length()
-    val bitmap = remember(path, length) {
-        if (length > 0) runCatching { BitmapFactory.decodeFile(path) }.getOrNull() else null
-    }
-    Box(modifier.border(1.dp, MaterialTheme.colorScheme.outline), contentAlignment = Alignment.Center) {
-        if (bitmap != null) {
-            Image(bitmap.asImageBitmap(), contentDescription = "Picture of the sign",
+    BoxWithConstraints(
+        modifier.background(Color.White).border(1.dp, MaterialTheme.colorScheme.outline),
+        contentAlignment = Alignment.Center,
+    ) {
+        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else PICTURE_FALLBACK_PX
+        val height = if (constraints.hasBoundedHeight) constraints.maxHeight else PICTURE_FALLBACK_PX
+        val bitmap by produceState<Bitmap?>(null, path, width, height) {
+            // The file can arrive later (download from the server): look again from time to time.
+            while (true) {
+                val loaded = withContext(Dispatchers.IO) { loadPicture(path, width, height) }
+                if (loaded != null) {
+                    value = loaded
+                    break
+                }
+                delay(5_000)
+            }
+        }
+        bitmap?.let {
+            Image(it.asImageBitmap(), contentDescription = "Picture of the sign",
                 contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
         }
     }
+}
+
+private const val PICTURE_FALLBACK_PX = 1024
+
+/** Decoded pictures, so that scrolling the list does not decode the same files again. */
+private val pictureCache = LruCache<String, Bitmap>(40)
+
+/**
+ * The picture at [path], made smaller (by a power of two) when it is much larger than
+ * [width] x [height] pixels. Null when the file does not exist or cannot be decoded.
+ * Call it on a background thread.
+ */
+private fun loadPicture(path: String, width: Int, height: Int): Bitmap? {
+    val file = File(path)
+    val length = file.length()
+    if (length <= 0L) return null
+    val key = "$path|${width}x$height|${file.lastModified()}|$length"
+    pictureCache.get(key)?.let { return it }
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / (sample * 2) >= width && bounds.outHeight / (sample * 2) >= height) sample *= 2
+    val bitmap = runCatching {
+        BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+    }.getOrNull() ?: return null
+    pictureCache.put(key, bitmap)
+    return bitmap
 }
 
 /** Live bars for the microphone loudness, newest on the right (like the Pixel Recorder). */

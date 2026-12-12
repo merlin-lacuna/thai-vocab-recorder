@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -84,7 +83,7 @@ fun EditDialog(
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 // The picture that the word came from (a cut-out of a sign).
                 entry.imageFile?.let { path ->
-                    PictureThumb(path, Modifier.fillMaxWidth().heightIn(max = 120.dp))
+                    PictureThumb(path, Modifier.fillMaxWidth().height(120.dp))
                     Spacer(Modifier.height(8.dp))
                 }
                 OutlinedTextField(
