@@ -28,7 +28,9 @@ database later.
 |---|---|---|
 | Phone app | `app/` | The recorder. Kotlin + Jetpack Compose. Works offline; uploads when the phone has a network connection. |
 | Tablet app | `boox/` | Handwriting capture for the Boox Note Air2 Plus (see "Tablet app (Boox)" below). |
+| Practice app | `practice/` | Pronunciation practice on the phone (see "Practice app" below). |
 | Shared code | `core/` | Local store, Supabase client, sync job, updater and the windows that both apps use. A change here affects both apps. |
+| Server function | `supabase/functions/practice/` | Edge Function for the practice app: prepares an item and processes an attempt. |
 | Server function | `supabase/functions/process/` | Edge Function with the steps `transcribe` (speech), `read` (handwriting) and `enrich` (meaning). |
 | Database schema | `supabase/migrations/` | Tables, security rules and audio storage for Supabase (hosted PostgreSQL). One SQL file per change, applied in name order. |
 | Build | `.github/workflows/build.yml` | GitHub Actions builds the app that a push changed (both apps for a change in `core/`). |
@@ -184,6 +186,47 @@ with `source = 'boox_handwriting'`, and it shows the words from the phone in its
 * **Pen input:** the Onyx pen library (`onyxsdk-pen`) draws the ink without delay. On a
   device without that library, the app draws from normal touch events.
 * **Offline:** entries wait on the tablet and are uploaded and read when Wi-Fi returns.
+
+## Practice app
+
+The app in `practice/` (`app.thaivocab.practice`) is for pronunciation practice on the
+phone. It uses the words and phrases of `vocab_items` and the same login as the other apps.
+
+**One round:**
+
+1. The app shows one item: Thai text, romanization and English. The label filter at the
+   top limits the items. Items with a low score in the last attempts come up more often.
+2. Tap **Thai** to hear the model recording. An item without a native recording gets a
+   recording from Paxa text-to-speech on its first use.
+3. Hold the red button, say the word or phrase, release the button.
+4. Compare the two recordings with the buttons **Thai**, **Me**, **Thai, then me**,
+   **Word by word** (phrases only) and **Overlay**. You can record again; only the last
+   recording counts.
+5. Tap a score from 1 (far from the model) to 5 (same as the model).
+6. After the score, the app shows the text that ElevenLabs heard and the text that Paxa
+   heard, each with the mark "match" or "different". For a difference, a short
+   explanation of the likely error is below the texts. The app does not show these texts
+   before the score, so the score does not depend on the two services.
+7. Tap **Again** for the same item or **Next** for another item.
+
+The statistics screen (bar-chart button) shows how often each service agrees with your
+scores, the items with the weakest first, and the attempts of each item. Tap an attempt
+to play its recording; the button on its right deletes the attempt. The server deletes
+recordings of attempts after 30 days; the scores and the texts stay.
+
+**Server:** the Edge Function `practice` (`supabase/functions/practice/`) prepares an item
+(model recording, word split, word times) and processes an attempt (two transcriptions,
+comparison, explanation, word times). It needs the secrets `ELEVENLABS_API_KEY` and
+`ANTHROPIC_API_KEY`, and the new secret `PAXA_API_KEY` (**Edge Functions → Secrets**).
+
+**Tests for the server code:**
+
+```bash
+node --test supabase/functions/_shared/compare_test.ts supabase/functions/_shared/wordtimes_test.ts
+```
+
+**Build:** `./gradlew :practice:assembleRelease`. GitHub publishes the file
+`thai-vocab-practice.apk` in the "latest" release; the app offers a new version in a banner.
 
 ## Chat apps (MCP server)
 
