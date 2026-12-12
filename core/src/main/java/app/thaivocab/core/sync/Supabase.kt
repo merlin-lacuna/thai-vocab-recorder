@@ -69,7 +69,8 @@ class SupabaseConfig private constructor(context: Context) {
     }
 }
 
-class HttpException(val code: Int, body: String) : IOException("HTTP $code: ${body.take(300)}")
+/** A response with a status code outside 200..299. [body] is the full response text. */
+class HttpException(val code: Int, val body: String) : IOException("HTTP $code: ${body.take(300)}")
 
 /**
  * Minimal Supabase client: password login, token refresh, file upload to Storage,
@@ -104,6 +105,11 @@ class SupabaseApi(private val baseUrl: String, private val apiKey: String) {
         )
     }
 
+    /** Deletes a file from Storage. */
+    fun deleteFile(token: String, bucket: String, path: String) {
+        requestBytes("DELETE", "/storage/v1/object/$bucket/${path.split('/').joinToString("/") { enc(it) }}", token, null, null)
+    }
+
     /** Deletes the rows that match [query], e.g. "key=eq.market". */
     fun delete(token: String, table: String, query: String) {
         requestBytes("DELETE", "/rest/v1/$table?$query", token, null, null, mapOf("Prefer" to "return=minimal"))
@@ -125,6 +131,27 @@ class SupabaseApi(private val baseUrl: String, private val apiKey: String) {
             mapOf("Prefer" to "resolution=merge-duplicates,return=minimal"),
         )
     }
+
+    /**
+     * Changes the columns in [row] for the rows that match [query], e.g. "id=eq.<uuid>".
+     * Unlike [upsert], this call never inserts a row, so [row] can hold a few columns only.
+     */
+    fun update(token: String, table: String, query: String, row: JSONObject) {
+        requestBytes(
+            "PATCH", "/rest/v1/$table?$query", token, "application/json",
+            row.toString().toByteArray(), mapOf("Prefer" to "return=minimal"),
+        )
+    }
+
+    /**
+     * Calls the Edge Function [name] with a JSON body and returns its JSON answer.
+     * [readTimeoutMs]: a function that calls several AI services can take up to 150 seconds.
+     */
+    fun function(token: String, name: String, body: JSONObject, readTimeoutMs: Int = 150_000): JSONObject =
+        JSONObject(String(requestBytes(
+            "POST", "/functions/v1/$name", token, "application/json", body.toString().toByteArray(),
+            readTimeoutMs = readTimeoutMs,
+        )))
 
     /**
      * Calls the "process" Edge Function for one item. [step]: "transcribe" (ElevenLabs),
@@ -162,12 +189,13 @@ class SupabaseApi(private val baseUrl: String, private val apiKey: String) {
         contentType: String?,
         body: ByteArray?,
         extraHeaders: Map<String, String> = emptyMap(),
+        readTimeoutMs: Int = 60_000, // the "process" function calls two AI services
     ): ByteArray {
         val conn = URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection
         try {
             conn.requestMethod = method
             conn.connectTimeout = 15_000
-            conn.readTimeout = 60_000 // the "process" function calls two AI services
+            conn.readTimeout = readTimeoutMs
             conn.setRequestProperty("apikey", apiKey)
             conn.setRequestProperty("Authorization", "Bearer ${token ?: apiKey}")
             contentType?.let { conn.setRequestProperty("Content-Type", it) }

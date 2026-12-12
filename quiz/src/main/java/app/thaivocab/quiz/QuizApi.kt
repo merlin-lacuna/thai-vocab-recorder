@@ -1,8 +1,8 @@
 package app.thaivocab.quiz
 
 import android.content.Context
-import app.thaivocab.core.data.CaptureContext
 import app.thaivocab.core.sync.Login
+import app.thaivocab.core.sync.loadLabels
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -24,8 +24,8 @@ data class Answer(
     val options: List<Option>,
 )
 
-/** A label in the filter. [value] is what the server matches: a label key or a teacher name. */
-data class LabelOption(val value: String, val name: String)
+/** The label type is in core, shared with the practice app. This name keeps the quiz code unchanged. */
+typealias LabelOption = app.thaivocab.core.sync.LabelOption
 
 /**
  * Calls the Edge Function "daily-quiz". The login and the access token are in [Login].
@@ -45,14 +45,7 @@ class QuizApi private constructor(context: Context) {
     private suspend fun token(): String = login.token()
 
     /** Built-in labels plus the user's own visible labels from the table capture_contexts. */
-    suspend fun labels(): List<LabelOption> = withContext(Dispatchers.IO) {
-        val builtIn = CaptureContext.BUILT_IN.map { LabelOption(it.teacher ?: it.key, it.label) }
-        val rows = api.select(token(), "capture_contexts", "select=key,label,hidden,sort_order&hidden=eq.false&order=sort_order,label")
-        builtIn + List(rows.length()) { i ->
-            val o = rows.getJSONObject(i)
-            LabelOption(o.getString("key"), o.getString("label"))
-        }
-    }
+    suspend fun labels(): List<LabelOption> = withContext(Dispatchers.IO) { loadLabels(api, token()) }
 
     suspend fun practice(labels: List<String>, exclude: List<String>): Question = withContext(Dispatchers.IO) {
         val json = call("GET", "action=practice&labels=${enc(labels.joinToString(","))}&exclude=${enc(exclude.joinToString(","))}", auth = true)

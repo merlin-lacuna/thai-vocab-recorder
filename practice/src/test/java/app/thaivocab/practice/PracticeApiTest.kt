@@ -1,0 +1,144 @@
+package app.thaivocab.practice
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PracticeApiTest {
+    @Test fun `itemFromJson reads a prepared phrase`() {
+        val item = itemFromJson(JSONObject("""
+            {"id":"i1","thai":"ไปกินข้าว","romanization":"bpai gin khâao","english":"go eat","entry_type":"phrase",
+             "context":"lesson","teacher":"Boom","native_audio_path":"u1/native/i1.mp3",
+             "word_split":["ไป","กิน","ข้าว"],"native_word_times":[[0.1,0.42],[0.42,0.8],[0.8,1]]}
+        """))
+        assertEquals("i1", item.id)
+        assertEquals("ไปกินข้าว", item.thai)
+        assertEquals("bpai gin khâao", item.romanization)
+        assertEquals("go eat", item.english)
+        assertEquals("phrase", item.entryType)
+        assertEquals(listOf("ไป", "กิน", "ข้าว"), item.words)
+        assertEquals("u1/native/i1.mp3", item.modelPath)
+        assertEquals(listOf(0.1 to 0.42, 0.42 to 0.8, 0.8 to 1.0), item.modelWordTimes)
+    }
+
+    @Test fun `itemFromJson with null columns gives the whole text as one word`() {
+        val item = itemFromJson(JSONObject("""
+            {"id":"i2","thai":"ข้าว","romanization":null,"english":null,"entry_type":null,
+             "native_audio_path":null,"word_split":null,"native_word_times":null}
+        """))
+        assertEquals(listOf("ข้าว"), item.words)
+        assertEquals("", item.romanization)
+        assertEquals("", item.english)
+        assertNull(item.entryType)
+        assertNull(item.modelPath)
+        assertNull(item.modelWordTimes)
+    }
+
+    @Test fun `itemFromJson accepts a row without the optional keys`() {
+        val item = itemFromJson(JSONObject("""{"id":"i3","thai":"น้ำ"}"""))
+        assertEquals(listOf("น้ำ"), item.words)
+        assertNull(item.modelWordTimes)
+    }
+
+    @Test fun `an empty word_split counts as no split`() {
+        assertEquals(listOf("น้ำ"), itemFromJson(JSONObject("""{"id":"i3","thai":"น้ำ","word_split":[]}""")).words)
+    }
+
+    @Test fun `timesFromJson refuses a list with an entry that is not a pair of numbers`() {
+        assertEquals(listOf(0.0 to 1.5), timesFromJson(JSONArray("[[0,1.5]]")))
+        assertNull(timesFromJson(JSONArray("[[0,1.5],[2]]")))
+        assertNull(timesFromJson(JSONArray("[[0,1.5],null]")))
+        assertNull(timesFromJson(JSONArray("[[0,\"x\"]]")))
+        assertNull(timesFromJson(null))
+    }
+
+    @Test fun `attemptFromJson reads a processed attempt with a mismatch`() {
+        val a = attemptFromJson(JSONObject("""
+            {"id":"a1","item_id":"i1","created_at":"2026-12-12T08:00:00+00:00","self_score":4,
+             "audio_path":"u1/practice/a1.wav",
+             "elevenlabs_text":"ไปกินข้าว","elevenlabs_match":true,"elevenlabs_error":null,
+             "paxa_text":"ไปกินเขา","paxa_match":false,"paxa_error":null,
+             "explanation":"The tone of the last word was rising.","word_times":[[0,0.5],[0.5,1.1],[1.1,1.6]]}
+        """))
+        assertEquals("a1", a.id)
+        assertEquals("i1", a.itemId)
+        assertEquals("2026-12-12T08:00:00+00:00", a.createdAt)
+        assertEquals(4, a.score)
+        assertEquals("u1/practice/a1.wav", a.audioPath)
+        assertEquals(Heard("ไปกินข้าว", true, null), a.elevenlabs)
+        assertEquals(Heard("ไปกินเขา", false, null), a.paxa)
+        assertEquals("The tone of the last word was rising.", a.explanation)
+        assertEquals(listOf(0.0 to 0.5, 0.5 to 1.1, 1.1 to 1.6), a.wordTimes)
+    }
+
+    @Test fun `attemptFromJson reads a new attempt, a failed service and a deleted clip`() {
+        val a = attemptFromJson(JSONObject("""
+            {"id":"a2","item_id":"i1","created_at":"2026-12-12T08:00:00+00:00","self_score":null,"audio_path":null,
+             "elevenlabs_text":null,"elevenlabs_match":null,"elevenlabs_error":"ElevenLabs 500",
+             "paxa_text":null,"paxa_match":null,"paxa_error":null,"explanation":null,"word_times":null}
+        """))
+        assertNull(a.score)
+        assertNull(a.audioPath)
+        assertEquals(Heard(null, null, "ElevenLabs 500"), a.elevenlabs)
+        assertEquals(Heard(null, null, null), a.paxa)
+        assertNull(a.explanation)
+        assertNull(a.wordTimes)
+    }
+
+    @Test fun `statsFromJson gives the recent columns by item id`() {
+        val stats = statsFromJson(JSONArray("""
+            [{"item_id":"i1","attempts":7,"avg_score":3.57,"recent_score":4.2,"recent_mismatches":1,"recent_attempts":5},
+             {"item_id":"i2","attempts":1,"avg_score":2,"recent_score":2,"recent_mismatches":0,"recent_attempts":1}]
+        """))
+        assertEquals(mapOf("i1" to ItemStats(4.2, 1, 5), "i2" to ItemStats(2.0, 0, 1)), stats)
+    }
+
+    @Test fun `statRowsFromJson joins the statistics with the item texts and keeps the order`() {
+        val stats = JSONArray("""
+            [{"item_id":"i2","attempts":1,"avg_score":2,"recent_score":2,"elevenlabs_matches":0,"elevenlabs_checked":1,
+              "paxa_matches":1,"paxa_checked":1,"recent_mismatches":1,"recent_attempts":1,"last_attempt_at":"2026-12-12T09:00:00+00:00"},
+             {"item_id":"gone","attempts":3,"avg_score":3,"recent_score":3,"elevenlabs_matches":0,"elevenlabs_checked":0,
+              "paxa_matches":0,"paxa_checked":0,"recent_mismatches":0,"recent_attempts":3,"last_attempt_at":"2026-12-11T09:00:00+00:00"},
+             {"item_id":"i1","attempts":7,"avg_score":3.57,"recent_score":4.2,"elevenlabs_matches":5,"elevenlabs_checked":7,
+              "paxa_matches":6,"paxa_checked":6,"recent_mismatches":1,"recent_attempts":5,"last_attempt_at":"2026-12-10T09:00:00+00:00"}]
+        """)
+        val items = JSONArray("""
+            [{"id":"i1","thai":"ไปกินข้าว","romanization":"bpai gin khâao","english":"go eat"},
+             {"id":"i2","thai":"ข้าว","romanization":null,"english":null}]
+        """)
+        val rows = statRowsFromJson(stats, items)
+        assertEquals(listOf("i2", "i1"), rows.map { it.itemId })   // "gone" has no item row: left out
+        assertEquals(
+            StatRow("i1", "ไปกินข้าว", "bpai gin khâao", "go eat", 7, 3.57, 4.2, 5, 7, 6, 6, 1, 5, "2026-12-10T09:00:00+00:00"),
+            rows[1],
+        )
+        assertEquals("", rows[0].english)
+    }
+
+    @Test fun `errorText takes the server's error field, or the status code`() {
+        assertEquals("Paxa 429: slow down", errorText(502, """{"error":"Paxa 429: slow down"}"""))
+        assertEquals("HTTP 500", errorText(500, "<html>Internal Server Error</html>"))
+        assertEquals("HTTP 404", errorText(404, ""))
+        assertEquals("row violates policy", errorText(403, """{"code":"42501","message":"row violates policy"}"""))
+    }
+
+    @Test fun `attemptPath puts the clip in the user's practice folder`() {
+        assertEquals("u1/practice/a1.wav", attemptPath("u1", "a1"))
+    }
+
+    @Test fun `modelFileName keeps the file type of the path`() {
+        assertEquals("i1.mp3", modelFileName("i1", "u1/native/i1-2026.mp3"))
+        assertEquals("i1.wav", modelFileName("i1", "u1/native/i1.WAV"))
+        assertEquals("i1.bin", modelFileName("i1", "u1/native/clip"))
+        assertEquals("i1.bin", modelFileName("i1", "u1/na.tive/clip"))
+    }
+
+    @Test fun `itemQuery reads one page of ids from vocab_active with the label filter`() {
+        val q = itemQuery(listOf("Boom"), offset = 1000)
+        assertTrue(q.startsWith("select=id&thai=not.is.null&order=id&limit=1000&offset=1000&or="))
+        assertEquals("select=id&thai=not.is.null&order=id&limit=1000&offset=0", itemQuery(emptyList(), offset = 0))
+    }
+}

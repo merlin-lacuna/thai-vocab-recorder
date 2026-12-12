@@ -1,0 +1,355 @@
+package app.thaivocab.practice
+
+import android.content.Context
+import app.thaivocab.core.sync.HttpException
+import app.thaivocab.core.sync.LabelOption
+import app.thaivocab.core.sync.Login
+import app.thaivocab.core.sync.SupabaseApi
+import app.thaivocab.core.sync.labelFilter
+import app.thaivocab.core.sync.loadLabels
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.time.LocalDate
+import java.util.UUID
+
+/** One row of vocab_items, with the parts that the function "practice" prepares. */
+data class Item(
+    val id: String, val thai: String, val romanization: String, val english: String,
+    /** "word" or "phrase" (column entry_type). */
+    val entryType: String?,
+    /** Column word_split; the whole text as one entry while the column is empty. */
+    val words: List<String>,
+    /** Path of the model recording in the bucket (column native_audio_path). */
+    val modelPath: String?,
+    /** Start and end of each word in the model recording, in seconds from the start of the file. */
+    val modelWordTimes: List<Pair<Double, Double>>?,
+)
+
+/** One row of practice_attempts. */
+data class Attempt(
+    val id: String, val itemId: String, val createdAt: String, val score: Int?,
+    /** Path of the clip in the bucket; null after the server deleted the clip. */
+    val audioPath: String?,
+    val elevenlabs: Heard, val paxa: Heard, val explanation: String?,
+    /** Start and end of each word in the attempt clip, in seconds from the start of the file. */
+    val wordTimes: List<Pair<Double, Double>>?,
+)
+
+/** What one service returned: the text and the match mark, or the error text. */
+data class Heard(val text: String?, val match: Boolean?, val error: String?)
+
+/** One line of the statistics screen: an item with its columns of the view practice_stats. */
+data class StatRow(
+    val itemId: String, val thai: String, val romanization: String, val english: String,
+    val attempts: Int, val avgScore: Double, val recentScore: Double,
+    val elevenlabsMatches: Int, val elevenlabsChecked: Int,
+    val paxaMatches: Int, val paxaChecked: Int,
+    val recentMismatches: Int, val recentAttempts: Int,
+    val lastAttemptAt: String,
+)
+
+// --- JSON to data classes (pure functions) ---
+
+private fun JSONObject.text(key: String): String? = if (isNull(key)) null else getString(key)
+private fun JSONObject.bool(key: String): Boolean? = if (isNull(key)) null else getBoolean(key)
+
+/** `[[start, end], ...]` as pairs of seconds. Null for no value or for an entry that is not two numbers. */
+fun timesFromJson(a: JSONArray?): List<Pair<Double, Double>>? {
+    if (a == null) return null
+    return List(a.length()) { i ->
+        val pair = a.optJSONArray(i) ?: return null
+        val start = pair.optDouble(0)
+        val end = pair.optDouble(1)
+        if (pair.length() != 2 || start.isNaN() || end.isNaN()) return null
+        start to end
+    }
+}
+
+fun itemFromJson(o: JSONObject): Item {
+    val thai = o.text("thai") ?: ""
+    val split = o.optJSONArray("word_split")
+    val words = if (split == null) emptyList() else List(split.length()) { split.optString(it) }.filter { it.isNotEmpty() }
+    return Item(
+        id = o.getString("id"),
+        thai = thai,
+        romanization = o.text("romanization") ?: "",
+        english = o.text("english") ?: "",
+        entryType = o.text("entry_type"),
+        words = words.ifEmpty { listOf(thai) },
+        modelPath = o.text("native_audio_path"),
+        modelWordTimes = timesFromJson(o.optJSONArray("native_word_times")),
+    )
+}
+
+fun attemptFromJson(o: JSONObject): Attempt = Attempt(
+    id = o.getString("id"),
+    itemId = o.getString("item_id"),
+    createdAt = o.text("created_at") ?: "",
+    score = if (o.isNull("self_score")) null else o.getInt("self_score"),
+    audioPath = o.text("audio_path"),
+    elevenlabs = Heard(o.text("elevenlabs_text"), o.bool("elevenlabs_match"), o.text("elevenlabs_error")),
+    paxa = Heard(o.text("paxa_text"), o.bool("paxa_match"), o.text("paxa_error")),
+    explanation = o.text("explanation"),
+    wordTimes = timesFromJson(o.optJSONArray("word_times")),
+)
+
+/** Rows of the view practice_stats, as the input of [weakness], by item id. */
+fun statsFromJson(rows: JSONArray): Map<String, ItemStats> = (0 until rows.length()).associate { i ->
+    val o = rows.getJSONObject(i)
+    o.getString("item_id") to ItemStats(o.optDouble("recent_score", 0.0), o.optInt("recent_mismatches"), o.optInt("recent_attempts"))
+}
+
+/**
+ * Rows of practice_stats joined with rows of vocab_items (id, thai, romanization, english).
+ * The order of [stats] is kept. A statistics row without an item row is left out.
+ */
+fun statRowsFromJson(stats: JSONArray, items: JSONArray): List<StatRow> {
+    val byId = (0 until items.length()).map { items.getJSONObject(it) }.associateBy { it.getString("id") }
+    return (0 until stats.length()).mapNotNull { i ->
+        val s = stats.getJSONObject(i)
+        val item = byId[s.getString("item_id")] ?: return@mapNotNull null
+        StatRow(
+            itemId = s.getString("item_id"),
+            thai = item.text("thai") ?: "", romanization = item.text("romanization") ?: "", english = item.text("english") ?: "",
+            attempts = s.optInt("attempts"),
+            avgScore = s.optDouble("avg_score", 0.0), recentScore = s.optDouble("recent_score", 0.0),
+            elevenlabsMatches = s.optInt("elevenlabs_matches"), elevenlabsChecked = s.optInt("elevenlabs_checked"),
+            paxaMatches = s.optInt("paxa_matches"), paxaChecked = s.optInt("paxa_checked"),
+            recentMismatches = s.optInt("recent_mismatches"), recentAttempts = s.optInt("recent_attempts"),
+            lastAttemptAt = s.text("last_attempt_at") ?: "",
+        )
+    }
+}
+
+/** The message of a failed call: the field "error" (Edge Function) or "message" (REST API), else the status code. */
+fun errorText(code: Int, body: String): String {
+    val json = runCatching { JSONObject(body) }.getOrNull()
+    return json?.text("error")?.ifBlank { null } ?: json?.text("message")?.ifBlank { null } ?: "HTTP $code"
+}
+
+/** Path of an attempt clip in the bucket. The server's clean-up removes clips in this folder only. */
+fun attemptPath(userId: String, attemptId: String) = "$userId/practice/$attemptId.wav"
+
+/** File name of the cached model clip: the item id with the file type of [path] ("bin" when the path has none). */
+fun modelFileName(itemId: String, path: String): String {
+    val ext = path.substringAfterLast('/').substringAfterLast('.', "").lowercase()
+    return "$itemId.${ext.ifEmpty { "bin" }}"
+}
+
+/** Number of rows in one request. The REST API returns at most 1000 rows for one request. */
+const val PAGE = 1000
+
+/** Query for one page of item ids from the view vocab_active (no deleted rows, quality "ok"). */
+fun itemQuery(labels: List<String>, offset: Int): String =
+    "select=id&thai=not.is.null&order=id&limit=$PAGE&offset=$offset" + (labelFilter(labels)?.let { "&$it" } ?: "")
+
+/**
+ * Server client of the practice app: tables and Storage through [SupabaseApi], and the Edge
+ * Function "practice" (supabase/functions/practice/index.ts). The login is in [Login].
+ * All calls run on Dispatchers.IO. A failed call throws [ServerError] (answer with an error
+ * status), [Login.NotLoggedIn], or IOException (no connection).
+ */
+class PracticeApi private constructor(context: Context) {
+    private val login = Login.get(context)
+    private val prefs = context.getSharedPreferences("practice", Context.MODE_PRIVATE)
+    private val cacheDir = context.cacheDir
+
+    class ServerError(val code: Int, message: String) : Exception(message)
+
+    /** Returns an error message, or null after a successful login. */
+    suspend fun signIn(email: String, password: String): String? = login.signIn(email, password)
+
+    fun signOut() = login.signOut()
+
+    val loggedIn: Boolean get() = login.config.state.value.connected
+
+    // --- Settings ---
+
+    /** Label values of the filter; empty = all items. */
+    var selectedLabels: List<String>
+        get() = prefs.getString("labels", "")!!.split(",").filter { it.isNotBlank() }
+        set(v) = prefs.edit().putString("labels", v.joinToString(",")).apply()
+
+    /** The service that is switched off: [ELEVENLABS], [PAXA], or null when both services run. */
+    var serviceOff: String?
+        get() = prefs.getString("service_off", null)?.takeIf { it == ELEVENLABS || it == PAXA }
+        set(v) = prefs.edit().putString("service_off", v?.takeIf { it == ELEVENLABS || it == PAXA }).apply()
+
+    // --- Items and statistics ---
+
+    suspend fun labels(): List<LabelOption> = call { api, token -> loadLabels(api, token) }
+
+    /** Ids of all items with Thai text and one of the [labels] (empty = no label filter). */
+    suspend fun itemIds(labels: List<String>): List<String> = call { api, token ->
+        pages { offset -> api.select(token, "vocab_active", itemQuery(labels, offset)) }.map { it.getString("id") }
+    }
+
+    /** The statistics that [pickNext] needs, by item id. Items without a scored attempt are not in the map. */
+    suspend fun stats(): Map<String, ItemStats> = call { api, token ->
+        statsFromJson(JSONArray(statPages(api, token)))
+    }
+
+    /** All items with a scored attempt, the last practised item first. */
+    suspend fun statRows(): List<StatRow> = call { api, token ->
+        val stats = statPages(api, token)
+        // The ids go into the query string, so the items are read in groups of 100.
+        val items = stats.map { it.getString("item_id") }.chunked(100).flatMap { ids ->
+            val rows = api.select(
+                token, "vocab_items",
+                "select=id,thai,romanization,english&deleted_at=is.null&id=in.(${ids.joinToString(",")})",
+            )
+            List(rows.length()) { rows.getJSONObject(it) }
+        }
+        statRowsFromJson(JSONArray(stats), JSONArray(items))
+    }
+
+    private fun statPages(api: SupabaseApi, token: String): List<JSONObject> = pages { offset ->
+        api.select(token, "practice_stats", "select=*&order=last_attempt_at.desc,item_id&limit=$PAGE&offset=$offset")
+    }
+
+    /** Reads page after page until a page has fewer than [PAGE] rows. */
+    private fun pages(read: (offset: Int) -> JSONArray): List<JSONObject> {
+        val all = mutableListOf<JSONObject>()
+        while (true) {
+            val rows = read(all.size)
+            for (i in 0 until rows.length()) all += rows.getJSONObject(i)
+            if (rows.length() < PAGE) return all
+        }
+    }
+
+    /**
+     * Asks the server for the model recording, the word split and the model word times of
+     * an item (each is made once) and returns the item. Can take more than a minute.
+     */
+    suspend fun prepare(itemId: String): Item = call { api, token ->
+        itemFromJson(api.function(token, "practice", JSONObject().put("action", "prepare").put("item_id", itemId)))
+    }
+
+    /** The model recording as a file in the cache folder. An existing file is used again. */
+    suspend fun modelClip(item: Item): File = call { api, token ->
+        val path = item.modelPath ?: throw IOException("The item has no model recording")
+        cached(File(cacheDir, "model/${modelFileName(item.id, path)}")) { api.downloadFile(token, BUCKET, path) }
+    }
+
+    // --- Attempts ---
+
+    /** Uploads the clip and inserts the row of a new attempt. Returns the attempt id. */
+    suspend fun saveAttempt(itemId: String, wav: File): String = call { api, token ->
+        val userId = login.config.state.value.userId ?: throw Login.NotLoggedIn()
+        val id = UUID.randomUUID().toString()
+        val path = attemptPath(userId, id)
+        api.uploadFile(token, BUCKET, path, wav, "audio/wav")
+        // user_id has a database default (the caller's id).
+        api.upsert(token, "practice_attempts", JSONObject().put("id", id).put("item_id", itemId).put("audio_path", path))
+        id
+    }
+
+    /**
+     * Asks the server to transcribe and compare an attempt; returns the row with the results.
+     * The service in [serviceOff] is left out. Can take more than a minute.
+     */
+    suspend fun process(attemptId: String): Attempt = call { api, token ->
+        val body = JSONObject().put("action", "attempt").put("attempt_id", attemptId)
+        serviceOff?.let { body.put("skip", it) }
+        attemptFromJson(api.function(token, "practice", body))
+    }
+
+    /** Saves the user's score (1 to 5) of an attempt. */
+    suspend fun setScore(attemptId: String, score: Int) {
+        require(score in 1..5) { "score must be 1 to 5" }
+        // An update (HTTP PATCH), not an upsert: an upsert of {id, self_score} is an INSERT
+        // first, and that INSERT fails the NOT NULL rule of item_id before the merge.
+        call { api, token -> api.update(token, "practice_attempts", "id=eq.$attemptId", JSONObject().put("self_score", score)) }
+    }
+
+    /** The attempts of an item, newest first. */
+    suspend fun attempts(itemId: String): List<Attempt> = call { api, token ->
+        pages { offset ->
+            api.select(token, "practice_attempts", "select=$ATTEMPT_COLUMNS&item_id=eq.$itemId&order=created_at.desc,id&limit=$PAGE&offset=$offset")
+        }.map(::attemptFromJson)
+    }
+
+    /** The clip of an attempt as a file in the cache folder. An existing file is used again. */
+    suspend fun attemptClip(a: Attempt): File = call { api, token ->
+        val path = a.audioPath ?: throw IOException("The clip of this attempt was deleted")
+        cached(attemptFile(a.id)) { api.downloadFile(token, BUCKET, path) }
+    }
+
+    /** Deletes the clip (in Storage and in the cache folder) and the row of an attempt. */
+    suspend fun deleteAttempt(a: Attempt) = call { api, token ->
+        a.audioPath?.let { path ->
+            try {
+                api.deleteFile(token, BUCKET, path)
+            } catch (e: HttpException) {
+                // Storage answers 400 or 404 for a file that does not exist: the row is still deleted.
+                if (e.code != 400 && e.code != 404) throw e
+            }
+        }
+        api.delete(token, "practice_attempts", "id=eq.${a.id}")
+        attemptFile(a.id).delete()
+        Unit
+    }
+
+    /**
+     * Asks the server to delete the user's attempt clips older than 30 days, at most once on
+     * each calendar day. A failure is ignored; the next start of the app tries again.
+     */
+    suspend fun cleanupOncePerDay() {
+        val today = LocalDate.now().toString()
+        if (prefs.getString("cleanup_date", null) == today) return
+        try {
+            call { api, token -> api.function(token, "practice", JSONObject().put("action", "cleanup")) }
+            prefs.edit().putString("cleanup_date", today).apply()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Not saved: the next call tries again.
+        }
+    }
+
+    // --- Helpers ---
+
+    private fun attemptFile(attemptId: String) = File(cacheDir, "attempts/$attemptId.wav")
+
+    /** Returns [file] when it exists; otherwise writes the bytes of [download] to it. */
+    private fun cached(file: File, download: () -> ByteArray): File {
+        if (file.length() > 0) return file
+        file.parentFile?.mkdirs()
+        // Written under another name first, so a stopped download leaves no half file under the final name.
+        val part = File(file.path + ".part")
+        part.writeBytes(download())
+        if (!part.renameTo(file)) { part.delete(); throw IOException("Cannot write ${file.name}") }
+        return file
+    }
+
+    /**
+     * Runs [block] on Dispatchers.IO with the API client and a valid access token.
+     * An answer with an error status becomes a [ServerError] with the server's message.
+     */
+    private suspend fun <T> call(block: (api: SupabaseApi, token: String) -> T): T = withContext(Dispatchers.IO) {
+        val token = login.token()
+        try {
+            block(login.api, token)
+        } catch (e: HttpException) {
+            if (e.code == 401) login.forget() // the next call gets a new access token
+            throw ServerError(e.code, errorText(e.code, e.body))
+        }
+    }
+
+    companion object {
+        const val ELEVENLABS = "elevenlabs"
+        const val PAXA = "paxa"
+        private const val BUCKET = "vocab-audio"
+        private const val ATTEMPT_COLUMNS = "id,item_id,created_at,self_score,audio_path,elevenlabs_text,elevenlabs_match," +
+            "elevenlabs_error,paxa_text,paxa_match,paxa_error,explanation,word_times"
+
+        @Volatile private var instance: PracticeApi? = null
+        fun get(context: Context): PracticeApi =
+            instance ?: synchronized(this) { instance ?: PracticeApi(context.applicationContext).also { instance = it } }
+    }
+}
