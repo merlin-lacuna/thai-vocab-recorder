@@ -124,16 +124,22 @@ fun SignScreen(
     }
 }
 
-/** The photo, full width, with the phrase boxes over it, and a progress message while the server reads it. */
+/**
+ * The photo, full width, with the phrase boxes over it, and a progress message while the
+ * photo is decoded or the server reads it. Before the photo is decoded: a dark 4:3 area.
+ */
 @Composable
 private fun SignPhoto(state: SignState, onToggle: (Int) -> Unit) {
     val photo = state.photo
-    val image = remember(photo) { photo.asImageBitmap() }
+    val image = remember(photo) { photo?.asImageBitmap() }
     val phrases = state.phrases
     val toggle by rememberUpdatedState(onToggle)
-    Box(Modifier.fillMaxWidth().aspectRatio(photo.width.toFloat() / photo.height)) {
-        Image(image, contentDescription = "The photo of the sign", contentScale = ContentScale.FillBounds,
-            modifier = Modifier.fillMaxSize())
+    val ratio = if (photo != null) photo.width.toFloat() / photo.height else 4f / 3f
+    Box(Modifier.fillMaxWidth().aspectRatio(ratio).background(Color.Black)) {
+        if (image != null) {
+            Image(image, contentDescription = "The photo of the sign", contentScale = ContentScale.FillBounds,
+                modifier = Modifier.fillMaxSize())
+        }
         Canvas(
             Modifier
                 .fillMaxSize()
@@ -171,7 +177,7 @@ private fun SignPhoto(state: SignState, onToggle: (Int) -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 CircularProgressIndicator(color = Color.White, modifier = Modifier.size(40.dp))
-                Text("Reading the sign…", color = Color.White)
+                Text(if (photo == null) "Opening the photo…" else "Reading the sign…", color = Color.White)
             }
         }
     }

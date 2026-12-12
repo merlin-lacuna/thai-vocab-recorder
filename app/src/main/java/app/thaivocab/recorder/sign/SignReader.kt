@@ -41,6 +41,17 @@ class SignReader(private val context: Context) {
         }
     }
 
+    /**
+     * Deletes the camera photo at [uri], a file in cacheDir/photos that [newCameraTarget]
+     * made. Does nothing for other URIs, for example a photo from the gallery.
+     */
+    fun deleteCameraFile(uri: Uri) {
+        if (uri.authority != "${context.packageName}.files") return
+        val name = uri.lastPathSegment ?: return
+        if (!name.startsWith("sign-") || !name.endsWith(".jpg") || '/' in name) return
+        File(File(context.cacheDir, "photos"), name).delete()
+    }
+
     /** Sends [photo] to the server and returns the phrases on the sign. */
     suspend fun read(photo: Bitmap): List<SignPhrase> = withContext(Dispatchers.IO) {
         val jpeg = ByteArrayOutputStream().also { photo.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()

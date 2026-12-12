@@ -48,10 +48,11 @@ data class Draft(val id: String, val thaiFile: String?, val englishFile: String?
 
 /**
  * The Sign screen: the photo, the phrases that the server read on it, and the phrases that
- * the user selected (indexes in [phrases]). [reading]: the server has not answered yet.
+ * the user selected (indexes in [phrases]). [photo] is null while the photo is decoded.
+ * [reading]: the photo is decoded or the server has not answered yet.
  */
 data class SignState(
-    val photo: Bitmap,
+    val photo: Bitmap?,
     val reading: Boolean = true,
     val phrases: List<SignPhrase> = emptyList(),
     val selected: Set<Int> = emptySet(),
@@ -165,15 +166,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _sign = MutableStateFlow<SignState?>(null)
     val sign: StateFlow<SignState?> = _sign.asStateFlow()
 
-    /** Opens the Sign screen with the photo at [uri] and sends the photo to the server. */
+    /** Decodes the photo and reads the sign. [closeSign] cancels it. */
+    private var signJob: Job? = null
+
+    /**
+     * Opens the Sign screen at once, decodes the photo at [uri] and sends it to the server.
+     * A photo from the camera (a cache file) is deleted after it is decoded.
+     */
     fun openSign(uri: Uri) {
-        viewModelScope.launch {
+        signJob?.cancel()
+        _sign.value = SignState(photo = null)
+        signJob = viewModelScope.launch {
             val photo = try {
                 signReader.load(uri)
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                _sign.value = null
                 showMessage("Cannot open the photo: ${e.message}")
                 return@launch
             }
+            signReader.deleteCameraFile(uri)
             readSign(photo)
         }
     }
@@ -181,7 +193,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Sends the current photo to the server again. */
     fun retrySign() {
         val photo = _sign.value?.photo ?: return
-        viewModelScope.launch { readSign(photo) }
+        signJob?.cancel()
+        signJob = viewModelScope.launch { readSign(photo) }
     }
 
     private suspend fun readSign(photo: Bitmap) {
@@ -219,6 +232,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun closeSign() {
+        signJob?.cancel() // also stops a read that is still running
+        signJob = null
         _sign.value = null
     }
 
@@ -228,7 +243,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun saveSign() {
         if (signSaveJob?.isActive == true) return // a second tap on Save while the first one works
         val s = _sign.value ?: return
-        val photo = s.photo
+        val photo = s.photo ?: return
         val chosen = s.selected.sorted().mapNotNull { s.phrases.getOrNull(it) }
         if (chosen.isEmpty()) return
         val context = contextSetting.current.value
