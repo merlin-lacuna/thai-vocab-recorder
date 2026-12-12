@@ -34,7 +34,7 @@ sealed interface Screen {
     /** A wait with a line of text: the item list, or the model recording of the next item. */
     data class Loading(val message: String) : Screen
 
-    /** The label filter gives no item. */
+    /** The label filter and the switch "Phrases only" give no item. */
     data class Empty(val message: String) : Screen
 
     /** The item list or the next item could not be loaded. [canNext]: an item list exists, so "Next" can pick another item. */
@@ -85,6 +85,14 @@ data class Detail(
     val playingId: String? = null,
     val error: String? = null,
 )
+
+/** The text of [Screen.Empty] for an item list without items. It names the filters that are on. */
+fun emptyMessage(labels: Boolean, phrasesOnly: Boolean): String = when {
+    phrasesOnly && labels -> "No phrases with these labels. Select other labels, or switch off \"Phrases only\"."
+    phrasesOnly -> "No phrases with Thai text. Switch off \"Phrases only\", or add phrases in the recorder app."
+    labels -> "No items for the selected labels. Select other labels."
+    else -> "No items with Thai text. Add words in the recorder app."
+}
 
 /** One service on the result card: the text with its match mark, or the error text. */
 data class HeardLine(val service: String, val text: String?, val match: Boolean?, val error: String?)
@@ -145,6 +153,8 @@ interface PracticeActions {
     val screen: StateFlow<Screen>
     val labels: StateFlow<List<LabelOption>>
     val selected: StateFlow<Set<String>>
+    /** The switch "Phrases only": the item list has only phrases, no single words. */
+    val phrasesOnly: StateFlow<Boolean>
     /** The service that is switched off: `PracticeApi.ELEVENLABS`, `PracticeApi.PAXA`, or null. */
     val serviceOff: StateFlow<String?>
     /** Loudness values (0..1) of the current recording, the newest last. */
@@ -159,6 +169,8 @@ interface PracticeActions {
     fun signOut()
     /** Saves the label filter and loads the item list again. Empty = all items. */
     fun setLabels(values: Set<String>)
+    /** Saves the switch "Phrases only" and loads the item list again, as [setLabels] does. */
+    fun setPhrasesOnly(on: Boolean)
     fun setServiceOff(service: String?)
 
     /** Plays what the button of [mode] plays. A tap on the button that plays now stops the sound. */

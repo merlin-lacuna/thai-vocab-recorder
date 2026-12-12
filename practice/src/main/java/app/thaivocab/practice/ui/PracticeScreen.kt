@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -25,6 +26,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -126,11 +128,12 @@ private fun LoginView(vm: PracticeActions) {
     }
 }
 
-/** The label filter, the button to the statistics screen and the settings button. */
+/** The label filter, the switch "Phrases only", the button to the statistics screen and the settings button. */
 @Composable
 private fun TopBar(vm: PracticeActions) {
     val labels by vm.labels.collectAsState()
     val selected by vm.selected.collectAsState()
+    val phrasesOnly by vm.phrasesOnly.collectAsState()
     var filterOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
     val names = labels.filter { it.value in selected }.map { it.name }
@@ -147,6 +150,14 @@ private fun TopBar(vm: PracticeActions) {
                 Modifier.weight(1f).padding(start = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
+        // The chip keeps its width; a long label text gets shorter (with "…").
+        FilterChip(
+            selected = phrasesOnly, onClick = { vm.setPhrasesOnly(!phrasesOnly) },
+            label = { Text("Phrases only", maxLines = 1, softWrap = false) },
+            leadingIcon = if (phrasesOnly) {
+                { Icon(Icons.Filled.Check, contentDescription = null, Modifier.size(FilterChipDefaults.IconSize)) }
+            } else null,
+        )
         IconButton(onClick = vm::openStats) { Icon(Icons.Filled.BarChart, contentDescription = "Statistics") }
         IconButton(onClick = { settingsOpen = true }) { Icon(Icons.Filled.Settings, contentDescription = "Settings") }
     }

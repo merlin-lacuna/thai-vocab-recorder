@@ -154,6 +154,17 @@ class PracticeApiTest {
         )
     }
 
+    @Test fun `itemQuery with phrases only adds the entry type filter to the label filter`() {
+        assertEquals(
+            "select=id&thai=not.is.null&duplicate_of=is.null&order=id&limit=1000&offset=0&entry_type=eq.phrase",
+            itemQuery(emptyList(), offset = 0, phrasesOnly = true),
+        )
+        val q = itemQuery(listOf("Boom"), offset = 0, phrasesOnly = true)
+        assertEquals(itemQuery(emptyList(), 0, phrasesOnly = true) + itemQuery(listOf("Boom"), 0).substringAfter("offset=0"), q)
+        assertTrue(q.contains("&entry_type=eq.phrase&or="))
+        assertEquals(itemQuery(listOf("Boom"), 0), itemQuery(listOf("Boom"), 0, phrasesOnly = false))
+    }
+
     @Test fun `scoredAttemptsQuery reads one page of scored rows with the columns of the summary`() {
         assertEquals(
             "select=id,item_id,created_at,self_score,elevenlabs_match,paxa_match&self_score=not.is.null" +

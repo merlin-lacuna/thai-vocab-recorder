@@ -48,6 +48,8 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
     override val labels: StateFlow<List<LabelOption>> = _labels.asStateFlow()
     private val _selected = MutableStateFlow(api.selectedLabels.toSet())
     override val selected: StateFlow<Set<String>> = _selected.asStateFlow()
+    private val _phrasesOnly = MutableStateFlow(api.phrasesOnly)
+    override val phrasesOnly: StateFlow<Boolean> = _phrasesOnly.asStateFlow()
     private val _serviceOff = MutableStateFlow(api.serviceOff)
     override val serviceOff: StateFlow<String?> = _serviceOff.asStateFlow()
     private val _levels = MutableStateFlow<List<Float>>(emptyList())
@@ -60,7 +62,7 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
     private val _earlierFailed = MutableStateFlow(false)
     override val earlierFailed: StateFlow<Boolean> = _earlierFailed.asStateFlow()
 
-    /** Ids of the items of the label filter, and the statistics for [pickNext]. */
+    /** Ids of the items of the label filter and the switch "Phrases only", and the statistics for [pickNext]. */
     private var ids: List<String> = emptyList()
     private var itemStats: Map<String, ItemStats> = emptyMap()
     /** The id of the item of the last round; [pickNext] leaves it out. */
@@ -163,6 +165,13 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
         loadItems()
     }
 
+    override fun setPhrasesOnly(on: Boolean) {
+        if (on == _phrasesOnly.value) return
+        _phrasesOnly.value = on
+        api.phrasesOnly = on
+        loadItems()
+    }
+
     override fun setServiceOff(service: String?) {
         api.serviceOff = service
         _serviceOff.value = api.serviceOff
@@ -201,10 +210,12 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
         retryLoad = ::loadItems
         ids = emptyList()
         load(LOADING_ITEMS) {
-            ids = api.itemIds(_selected.value.toList())
+            val labels = _selected.value.toList()
+            val phrases = _phrasesOnly.value
+            ids = api.itemIds(labels, phrases)
             itemStats = api.stats()
             if (ids.isEmpty()) {
-                show(Screen.Empty(if (_selected.value.isEmpty()) NO_ITEMS else NO_ITEMS_FOR_LABELS))
+                show(Screen.Empty(emptyMessage(labels.isNotEmpty(), phrases)))
             } else {
                 showItem(pickNext(ids, itemStats, currentId))
             }
@@ -511,8 +522,6 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
     private companion object {
         const val LOADING_ITEMS = "Loading the items…"
         const val PREPARING = "Preparing the item… The first time can take a minute."
-        const val NO_ITEMS = "No items with Thai text. Add words in the recorder app."
-        const val NO_ITEMS_FOR_LABELS = "No items for the selected labels. Select other labels."
         const val NO_PERMISSION = "The app has no permission for the microphone. Allow the microphone in the Android settings of this app."
         const val NO_MICROPHONE = "The microphone is not available."
         const val LOGGING_OUT = "Logging out…"

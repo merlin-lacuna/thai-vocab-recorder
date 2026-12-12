@@ -165,9 +165,11 @@ const val PAGE = 1000
 /**
  * Query for one page of item ids from the view vocab_active (no deleted rows, quality "ok").
  * Rows that are marked as a copy of another row (duplicate_of) are left out.
+ * With [phrasesOnly], only rows with the entry type "phrase" are read, in addition to the label filter.
  */
-fun itemQuery(labels: List<String>, offset: Int): String =
+fun itemQuery(labels: List<String>, offset: Int, phrasesOnly: Boolean = false): String =
     "select=id&thai=not.is.null&duplicate_of=is.null&order=id&limit=$PAGE&offset=$offset" +
+        (if (phrasesOnly) "&entry_type=eq.phrase" else "") +
         (labelFilter(labels)?.let { "&$it" } ?: "")
 
 /** Query for one page of the scored attempts of all items, with the columns that [agreementPercent] needs. */
@@ -205,6 +207,11 @@ class PracticeApi private constructor(context: Context) : AttemptApi {
         get() = prefs.getString("labels", "")!!.split(",").filter { it.isNotBlank() }
         set(v) = prefs.edit().putString("labels", v.joinToString(",")).apply()
 
+    /** The switch "Phrases only": the item list has only the items with the entry type "phrase". */
+    var phrasesOnly: Boolean
+        get() = prefs.getBoolean("phrases_only", false)
+        set(v) = prefs.edit().putBoolean("phrases_only", v).apply()
+
     /** The service that is switched off: [ELEVENLABS], [PAXA], or null when both services run. */
     var serviceOff: String?
         get() = prefs.getString("service_off", null)?.takeIf { it == ELEVENLABS || it == PAXA }
@@ -214,9 +221,9 @@ class PracticeApi private constructor(context: Context) : AttemptApi {
 
     suspend fun labels(): List<LabelOption> = call { api, token -> loadLabels(api, token) }
 
-    /** Ids of all items with Thai text and one of the [labels] (empty = no label filter). */
-    suspend fun itemIds(labels: List<String>): List<String> = call { api, token ->
-        pages { offset -> api.select(token, "vocab_active", itemQuery(labels, offset)) }.map { it.getString("id") }
+    /** Ids of all items with Thai text and one of the [labels] (empty = no label filter); with [phrasesOnly], phrases only. */
+    suspend fun itemIds(labels: List<String>, phrasesOnly: Boolean): List<String> = call { api, token ->
+        pages { offset -> api.select(token, "vocab_active", itemQuery(labels, offset, phrasesOnly)) }.map { it.getString("id") }
     }
 
     /** The statistics that [pickNext] needs, by item id. Items without a scored attempt are not in the map. */

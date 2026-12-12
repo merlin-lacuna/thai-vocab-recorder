@@ -21,6 +21,7 @@ import app.thaivocab.practice.ui.Playhead
 import app.thaivocab.practice.ui.PracticeActions
 import app.thaivocab.practice.ui.PracticeScreen
 import app.thaivocab.practice.ui.Screen
+import app.thaivocab.practice.ui.emptyMessage
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
 import org.junit.Test
@@ -36,12 +37,15 @@ class ScreenshotTest {
 
     private class Sample(
         s: Screen, level: List<Float> = emptyList(), newVersion: Updater.Available? = null, earlier: Boolean = false,
+        phrases: Boolean = false, longLabels: Boolean = false,
     ) : PracticeActions {
         override val screen = MutableStateFlow(s)
         override val labels = MutableStateFlow(listOf(
-            LabelOption("lingping_club", "Lingping"), LabelOption("Boom", "Kru Boom"), LabelOption("Ae", "Kru Ae"),
+            LabelOption("lingping_club", "Lingping Thai Club lessons"), LabelOption("Boom", "Kru Boom"), LabelOption("Ae", "Kru Ae"),
         ))
-        override val selected = MutableStateFlow(setOf("Boom", "Ae"))
+        override val selected = MutableStateFlow(if (longLabels) setOf("lingping_club", "Boom", "Ae") else setOf("Boom", "Ae"))
+        override val phrasesOnly = MutableStateFlow(phrases)
+        override fun setPhrasesOnly(on: Boolean) {}
         override val serviceOff = MutableStateFlow<String?>(null)
         override val levels = MutableStateFlow(level)
         override val update = MutableStateFlow(newVersion)
@@ -141,12 +145,12 @@ class ScreenshotTest {
 
     private fun shot(
         s: Screen, dark: Boolean = false, level: List<Float> = emptyList(), newVersion: Updater.Available? = null,
-        earlier: Boolean = false,
+        earlier: Boolean = false, phrases: Boolean = false, longLabels: Boolean = false,
     ) =
         paparazzi.snapshot {
             MaterialTheme(
                 colorScheme = if (dark) darkColorScheme(primary = Color(0xFF8AB4F8)) else lightColorScheme(primary = Color(0xFF13315C)),
-            ) { CompositionLocalProvider(LocalPlayClock provides { now }) { PracticeScreen(Sample(s, level, newVersion, earlier)) } }
+            ) { CompositionLocalProvider(LocalPlayClock provides { now }) { PracticeScreen(Sample(s, level, newVersion, earlier, phrases, longLabels)) } }
         }
 
     private fun scored(result: Attempt?, error: String? = null, score: Int = 4, item: Item = phrase) =
@@ -202,7 +206,11 @@ class ScreenshotTest {
     @Test fun loadingEarlierFailed() = shot(Screen.Loading("Preparing the item… The first time can take a minute."), earlier = true)
     @Test fun scoredWaiting() = shot(scored(null))
     @Test fun scoredSaveFailed() = shot(scored(null, error = "No connection to the server.", item = word))
-    @Test fun empty() = shot(Screen.Empty("No items for the selected labels. Select other labels."))
+    @Test fun empty() = shot(Screen.Empty(emptyMessage(labels = true, phrasesOnly = false)))
+    // "Phrases only" is on and the label text is long: the text gets shorter, the chip and the two buttons keep their size.
+    @Test fun phrasesOnly() = shot(listenRound, phrases = true, longLabels = true)
+    @Test fun phrasesOnlyDark() = shot(compareRound, dark = true, phrases = true, longLabels = true)
+    @Test fun phrasesOnlyEmpty() = shot(Screen.Empty(emptyMessage(labels = true, phrasesOnly = true)), phrases = true)
     @Test fun loading() = shot(Screen.Loading("Preparing the item… The first time can take a minute."))
     @Test fun loadingError() = shot(Screen.Failed("The item has no model recording", canNext = true))
 
