@@ -7,10 +7,12 @@
 //             speaks the Thai text; the clip is saved as "<user id>/native/<item id>.wav".
 //           - word_split and native_word_times: Paxa transcribes the model recording; when
 //             the text is the item's text, the Paxa words and their times are saved.
-//             Otherwise word_split gets one entry (the whole text), and the app offers no
-//             "Word by word" playback for the item.
+//             Otherwise both stay empty, the app offers no "Word by word" playback for the
+//             item, and the next "prepare" tries again. Both are made again after the
+//             item's Thai text changes.
 //           Output: the vocab_items row.
-//         POST {"action": "attempt", "attempt_id": "<uuid>"}
+//         POST {"action": "attempt", "attempt_id": "<uuid>", "skip"?: "elevenlabs" | "paxa"}
+//           "skip" leaves one service out (the app's setting).
 //           ElevenLabs and Paxa transcribe the attempt clip at the same time. The function
 //           saves both texts, a match mark for each, the word timings of the attempt, and
 //           for a mismatch Claude's short explanation of the likely pronunciation error.
@@ -28,7 +30,7 @@
 
 import { createClient, SupabaseClient } from "npm:@supabase/supabase-js@2";
 import Anthropic from "npm:@anthropic-ai/sdk";
-import { sameText } from "../_shared/compare.ts";
+import { equalText, sameText } from "../_shared/compare.ts";
 import { elevenlabsStt, paxaStt, SttResult } from "../_shared/stt.ts";
 import { wordsFromPieces, wordTimes } from "../_shared/wordtimes.ts";
 
@@ -56,10 +58,11 @@ async function download(db: SupabaseClient, path: string): Promise<Blob> {
   return data;
 }
 
-const elevenlabs = (clip: Blob, path: string) =>
+// Both are async, so a missing secret rejects the promise of one service only.
+const elevenlabs = async (clip: Blob, path: string) =>
   elevenlabsStt(clip, secret("ELEVENLABS_API_KEY"), fileName(path), Deno.env.get("ELEVENLABS_STT_MODEL") ?? undefined);
 
-const paxa = (clip: Blob, path: string) =>
+const paxa = async (clip: Blob, path: string) =>
   paxaStt(clip, secret("PAXA_API_KEY"), fileName(path), Deno.env.get("PAXA_STT_MODEL") ?? undefined);
 
 /** Paxa text-to-speech: WAV audio of [text], and the label for native_audio_source. */
@@ -73,7 +76,8 @@ async function speak(text: string): Promise<{ audio: Blob; source: string }> {
     signal: AbortSignal.timeout(60_000),
   });
   if (!res.ok) throw new Error(`Paxa ${res.status}: ${(await res.text()).slice(0, 300)}`);
-  return { audio: await res.blob(), source: `paxa:${model}:${voice}` };
+  // A new Blob with the type set: the Storage upload takes the content type from the Blob.
+  return { audio: new Blob([await res.arrayBuffer()], { type: "audio/wav" }), source: `paxa:${model}:${voice}` };
 }
 
 async function prepare(db: SupabaseClient, item: Row): Promise<Row> {
@@ -91,25 +95,29 @@ async function prepare(db: SupabaseClient, item: Row): Promise<Row> {
     clip = spoken.audio;
   }
 
-  if (!item.word_split) {
+  // The split is made once, and again after the item's Thai text changed.
+  const split: string[] | null = Array.isArray(item.word_split) ? item.word_split : null;
+  if (!split || !equalText(item.thai, split.join(""))) {
+    Object.assign(update, { word_split: null, native_word_times: null });
     if (item.entry_type === "word") {
       update.word_split = [item.thai];
     } else {
-      // A failed transcription leaves word_split empty, so the next "prepare" tries again.
+      // A failed or different transcription leaves the split empty: the next "prepare"
+      // tries again.
       try {
         clip ??= await download(db, path);
         const heard = await paxa(clip, path);
         const words = wordsFromPieces(item.thai, heard.pieces);
-        if (words && words.length > 1) {
+        if (words) {
           update.word_split = words;
-          update.native_word_times = wordTimes(words, heard.pieces);
-        } else {
-          update.word_split = [item.thai];
+          if (words.length > 1) update.native_word_times = wordTimes(words, heard.pieces);
         }
       } catch (e) {
         console.error("word split:", e);
       }
     }
+    if (update.word_split === null && split === null) delete update.word_split;
+    if (update.native_word_times === null && item.native_word_times === null) delete update.native_word_times;
   }
 
   if (!Object.keys(update).length) return item;
@@ -171,18 +179,28 @@ about practice.`,
   return String(answer.explanation).trim();
 }
 
-async function attempt(db: SupabaseClient, row: Row): Promise<Row> {
+async function attempt(db: SupabaseClient, row: Row, skip: string | null): Promise<Row> {
   const { data: item, error: itemError } = await db.from("vocab_items").select("*").eq("id", row.item_id).single();
   if (itemError) throw new Error(itemError.message);
   const clip = await download(db, row.audio_path);
-  const [el, px] = await Promise.allSettled([elevenlabs(clip, row.audio_path), paxa(clip, row.audio_path)]);
+  const off = Promise.resolve(null);
+  const [el, px] = await Promise.allSettled([
+    skip === "elevenlabs" ? off : elevenlabs(clip, row.audio_path),
+    skip === "paxa" ? off : paxa(clip, row.audio_path),
+  ]);
 
-  const update: Row = {};
+  // Every result field is written, so a second call for the same attempt leaves no old value.
+  const update: Row = {
+    elevenlabs_text: null, elevenlabs_match: null, elevenlabs_error: null,
+    paxa_text: null, paxa_match: null, paxa_error: null,
+    explanation: null, word_times: null,
+  };
   const mismatches: string[] = [];
-  const fill = (name: "elevenlabs" | "paxa", result: PromiseSettledResult<SttResult>) => {
+  const fill = (name: "elevenlabs" | "paxa", result: PromiseSettledResult<SttResult | null>) => {
     if (result.status === "fulfilled") {
+      if (!result.value) return; // the service is switched off
       const match = sameText(item.thai, result.value.text);
-      Object.assign(update, { [`${name}_text`]: result.value.text, [`${name}_match`]: match, [`${name}_error`]: null });
+      Object.assign(update, { [`${name}_text`]: result.value.text, [`${name}_match`]: match });
       if (!match) mismatches.push(result.value.text);
     } else {
       update[`${name}_error`] = String(result.reason).slice(0, 300);
@@ -195,13 +213,9 @@ async function attempt(db: SupabaseClient, row: Row): Promise<Row> {
   // ElevenLabs characters; otherwise the Paxa words of the different text.
   const words: string[] = Array.isArray(item.word_split) ? item.word_split : [item.thai];
   if (words.length > 1) {
-    const pieces = px.status === "fulfilled" && update.paxa_match
-      ? px.value.pieces
-      : el.status === "fulfilled"
-      ? el.value.pieces
-      : px.status === "fulfilled"
-      ? px.value.pieces
-      : null;
+    const elPieces = el.status === "fulfilled" ? el.value?.pieces : null;
+    const pxPieces = px.status === "fulfilled" ? px.value?.pieces : null;
+    const pieces = (update.paxa_match ? pxPieces : null) ?? elPieces ?? pxPieces ?? null;
     if (pieces) update.word_times = wordTimes(words, pieces);
   }
 
@@ -218,16 +232,32 @@ async function attempt(db: SupabaseClient, row: Row): Promise<Row> {
   return data;
 }
 
+/** Folder of the attempt clips inside a user's folder: "<user id>/practice/<attempt id>.wav". */
+const PRACTICE_FOLDER = "practice";
+
 async function cleanup(db: SupabaseClient): Promise<number> {
   const before = new Date(Date.now() - KEEP_DAYS * 86_400_000).toISOString();
   const { data: old, error } = await db.from("practice_attempts")
-    .select("id, audio_path").not("audio_path", "is", null).lt("created_at", before).limit(500);
+    .select("id, user_id, audio_path").not("audio_path", "is", null).lt("created_at", before).limit(500);
   if (error) throw new Error(error.message);
-  if (!old?.length) return 0;
-  const { error: removeError } = await db.storage.from(BUCKET).remove(old.map((r) => r.audio_path));
-  if (removeError) throw new Error(removeError.message);
-  await db.from("practice_attempts").update({ audio_path: null }).in("id", old.map((r) => r.id));
-  return old.length;
+  let deleted = 0;
+  // Groups of 100: the row ids of one request must fit in the address of the request.
+  for (let i = 0; i < (old?.length ?? 0); i += 100) {
+    const group = old!.slice(i, i + 100);
+    // Only clips in the practice folder are removed. audio_path is written by the app; a
+    // wrong value must not remove a recorder clip or a model recording.
+    const clips = group.map((r) => r.audio_path as string)
+      .filter((p) => p.startsWith(`${group[0].user_id}/${PRACTICE_FOLDER}/`));
+    if (clips.length) {
+      const { error: removeError } = await db.storage.from(BUCKET).remove(clips);
+      if (removeError) throw new Error(removeError.message);
+    }
+    const { error: updateError } = await db.from("practice_attempts")
+      .update({ audio_path: null }).in("id", group.map((r) => r.id));
+    if (updateError) throw new Error(updateError.message);
+    deleted += group.length;
+  }
+  return deleted;
 }
 
 Deno.serve(async (req) => {
@@ -255,6 +285,7 @@ Deno.serve(async (req) => {
       if (error) return json({ error: error.message }, 500);
       if (!item) return json({ error: "Item not found" }, 404);
       if (!item.thai) return json({ error: "Item has no Thai text" }, 400);
+      if (item.deleted_at || item.quality !== "ok") return json({ error: "Item is deleted or not in use" }, 400);
       return json(await prepare(db, item));
     }
     if (body.action === "attempt") {
@@ -263,7 +294,8 @@ Deno.serve(async (req) => {
       if (error) return json({ error: error.message }, 500);
       if (!row) return json({ error: "Attempt not found" }, 404);
       if (!row.audio_path) return json({ error: "Attempt has no audio" }, 400);
-      return json(await attempt(db, row));
+      const skip = body.skip === "elevenlabs" || body.skip === "paxa" ? body.skip : null;
+      return json(await attempt(db, row, skip));
     }
     if (body.action === "cleanup") return json({ deleted: await cleanup(db) });
     return json({ error: "Unknown action" }, 400);

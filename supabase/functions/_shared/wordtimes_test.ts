@@ -37,6 +37,21 @@ test("wordsFromPieces returns the words of a matching transcription", () => {
   assert.deepEqual(wordsFromPieces("สบายดีไหมคะ", pieces), ["สบายดี", "ไหม", "คะ"]);
 });
 
+test("a particle that the speaker added does not shift the cuts", () => {
+  assert.deepEqual(wordTimes(["ไป", "กิน", "ข้าว"], chars("ไปกินข้าวครับ")), [[0, 0.2], [0.2, 0.5], [0.5, 0.9]]);
+});
+
+test("pieces without times are left out", () => {
+  // deno-lint-ignore no-explicit-any
+  const pieces = [{ text: "ไก่", start: undefined as any, end: undefined as any }];
+  assert.equal(wordTimes(["ไก่"], pieces), null);
+});
+
+test("wordsFromPieces accepts the written-out word for a repetition mark", () => {
+  const pieces = [{ text: "แปลก", start: 0, end: 1 }, { text: "แปลก", start: 1, end: 2 }];
+  assert.deepEqual(wordsFromPieces("แปลกๆ", pieces), ["แปลก", "แปลก"]);
+});
+
 test("wordsFromPieces returns null for a different transcription", () => {
   assert.equal(wordsFromPieces("ไก่", [{ text: "ไข่", start: 0, end: 1 }]), null);
 });

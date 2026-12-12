@@ -1,6 +1,10 @@
 // Comparison of a transcription with the Thai text of an item.
 
-/** Polite particles that a speaker may add after the target text. */
+/**
+ * Polite particles at the end of a text. The comparison ignores them on both sides: the
+ * learner is male (ครับ), many model recordings have a female speaker (คะ, ค่ะ), and a
+ * particle that is added or left out is not a pronunciation error.
+ */
 const PARTICLES = ["ครับ", "คับ", "ค่ะ", "คะ", "ค้าบ"];
 const REPEAT = "ๆ";
 
@@ -20,11 +24,13 @@ function writtenOut(s: string): string[] {
   const head = s.slice(0, i);
   const rest = s.slice(i + 1);
   const out: string[] = [];
-  for (let k = 1; k <= head.length; k++) out.push(...writtenOut(head + head.slice(-k) + rest));
+  // A Thai word has at least two characters in almost every case; a length of one would
+  // make "มากๆ" equal to "มากก".
+  for (let k = 2; k <= head.length; k++) out.push(...writtenOut(head + head.slice(-k) + rest));
   return out;
 }
 
-/** Equal texts; "แปลกๆ" and "แปลกแปลก" count as equal. */
+/** Equal normalized texts; "แปลกๆ" and "แปลกแปลก" count as equal. */
 function equal(a: string, b: string): boolean {
   if (a === b) return true;
   if (!a.includes(REPEAT) && !b.includes(REPEAT)) return false;
@@ -37,10 +43,28 @@ function withoutParticle(text: string): string {
   return text;
 }
 
-/** True when [heard] is the target text. A polite particle after the target is allowed. */
+/** True when both texts are equal after normalization, particles included. */
+export function equalText(a: string, b: string): boolean {
+  const x = normalize(a);
+  const y = normalize(b);
+  return !!x && !!y && equal(x, y);
+}
+
+/** True when [heard] is the target text. A polite particle at the end of either text is ignored. */
 export function sameText(target: string, heard: string): boolean {
   const t = normalize(target);
   const h = normalize(heard);
   if (!t || !h) return false;
-  return equal(t, h) || equal(t, withoutParticle(h));
+  return equal(t, h) || equal(withoutParticle(t), withoutParticle(h));
+}
+
+/**
+ * Number of characters at the end of [heard] that are a polite particle which the speaker
+ * added to the target text; 0 when the speaker added none.
+ */
+export function addedParticleLength(target: string, heard: string): number {
+  const t = normalize(target);
+  const h = normalize(heard);
+  const short = withoutParticle(h);
+  return short !== h && !equal(t, h) && equal(t, short) ? [...h].length - [...short].length : 0;
 }

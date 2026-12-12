@@ -15,7 +15,7 @@ export async function elevenlabsStt(
   form.append("timestamps_granularity", "character");
   form.append("file", audio, fileName);
   const res = await fetch("https://api.elevenlabs.io/v1/speech-to-text", {
-    method: "POST", headers: { "xi-api-key": apiKey }, body: form, signal: AbortSignal.timeout(45_000),
+    method: "POST", headers: { "xi-api-key": apiKey }, body: form, signal: AbortSignal.timeout(30_000),
   });
   const body = await res.text();
   if (!res.ok) throw new Error(`ElevenLabs ${res.status}: ${body.slice(0, 300)}`);
@@ -33,7 +33,8 @@ export async function elevenlabsStt(
 /**
  * Paxa speech-to-text. `pieces` holds one entry for each word that Paxa returns.
  * Paxa answers 429 when the plan's request limit for one minute is used up; the call
- * then waits and tries again, at most [tries] times in total.
+ * then waits and tries again, at most [tries] times in total. The worst case (3 x 25 s
+ * plus 20 s of waiting) stays inside the 150 s limit of a Supabase Edge Function.
  */
 export async function paxaStt(
   audio: Blob, apiKey: string, fileName = "clip.wav", model = "paxa-stt-lite-v1-preview", tries = 3,
@@ -45,12 +46,12 @@ export async function paxaStt(
     form.append("timestamps", "word");
     form.append("language", "th");
     const res = await fetch("https://api.paxalabs.com/v1/stt", {
-      method: "POST", headers: { Authorization: `Bearer ${apiKey}` }, body: form, signal: AbortSignal.timeout(45_000),
+      method: "POST", headers: { Authorization: `Bearer ${apiKey}` }, body: form, signal: AbortSignal.timeout(25_000),
     });
     const body = await res.text();
     if (res.status === 429 && attempt < tries) {
       const seconds = Number(res.headers.get("retry-after")) || 5 * attempt;
-      await new Promise((done) => setTimeout(done, Math.min(seconds, 20) * 1000));
+      await new Promise((done) => setTimeout(done, Math.min(seconds, 10) * 1000));
       continue;
     }
     if (!res.ok) throw new Error(`Paxa ${res.status}: ${body.slice(0, 300)}`);
