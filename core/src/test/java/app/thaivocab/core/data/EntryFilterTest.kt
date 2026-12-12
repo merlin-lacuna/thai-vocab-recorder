@@ -1,8 +1,5 @@
-package app.thaivocab.boox.ui
+package app.thaivocab.core.data
 
-import app.thaivocab.core.data.CaptureContext
-import app.thaivocab.core.data.Transcription
-import app.thaivocab.core.data.VocabEntry
 import org.junit.Assert.assertEquals
 import org.junit.Test
 

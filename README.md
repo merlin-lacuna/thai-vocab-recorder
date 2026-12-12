@@ -301,6 +301,31 @@ and the view `quiz_weekly` gives the results per week.
 
 View `vocab_active` contains only the items that are not deleted and have `quality = 'ok'`.
 
+### Quiz emails (`quiz_schedule`)
+
+The Edge Function `daily-quiz` gives the quiz emails to the mail job on the Hetzner server
+(`server/quiz-mailer/`). Table `quiz_schedule` has one row per weekday (1 = Monday), in
+the time zone of the function (`QUIZ_TIME_ZONE`, default Asia/Bangkok):
+
+| Column | Meaning |
+|---|---|
+| `send` | false = no quiz email on this weekday |
+| `send_times` | the send times of the day, for example `{07:00,13:00,18:00}`; one email per time, at most 8. The old column `send_time` (one time per day) is removed. |
+| `label` | a label key (`vocab_items.context`) or a teacher name (`vocab_items.teacher`); null = any word |
+| `period` | `previous_week` = words collected in the calendar week before the current one (Monday to Sunday, `captured_at`, else `created_at`); `any` = any time |
+
+Word choice for each email: the function tries three word lists in this order and uses
+the first list that has a word without an email quiz in the last 7 days:
+1. label + period, 2. label + any time, 3. any word + any time.
+When a list has words, but each of them had an email quiz in the last 7 days, the
+function also goes to the next list. Only list 3 uses its words again when all of them
+had a quiz in the last 7 days.
+
+An email is due when its send time has passed. `?action=next` gives a quiz only while
+fewer emails were sent today than are due, so a second start of the mail job at the same
+send time sends no second email. The subject holds the send time of the slot, for example
+`Thai Sentence Quiz - 12/12/2026, 13:00`.
+
 Other apps can use the database with any Supabase client library
 (JavaScript, Python, Dart/Flutter, Kotlin, Swift) or with plain HTTP (REST API).
 They sign in with the same email and password; Row Level Security makes sure that each

@@ -9,15 +9,18 @@
 //   GET ?q=<quiz id>&format=email       -> the email HTML (as text; Supabase sends HTML as text/plain)
 //
 // For the sending job on the user's server (header x-quiz-send-token = secret QUIZ_SEND_TOKEN):
-//   GET  ?action=next                   -> today's quiz: {"quiz": {id, subject, html, text}}, following
-//                                          the rule for today's weekday in the table quiz_schedule.
-//                                          When no quiz is waiting, the function first creates one
-//                                          (word choice below, sentences written by Claude).
-//                                          {"quiz": null, "reason": ...} when today's rule says send =
-//                                          false, or when no word fits the rule.
-//   GET  ?action=plan                   -> today's send time, for the planner run after midnight:
+//   GET  ?action=next                   -> the quiz for the send time that is due:
+//                                          {"quiz": {id, subject, html, text}}, following the rule for
+//                                          today's weekday in the table quiz_schedule (send, send_times,
+//                                          label, period). An email is due for each send time that has
+//                                          passed (60 seconds margin); {"quiz": null, "reason": ...} when
+//                                          all due emails were sent, when send = false, or when there
+//                                          are no words. When no quiz is waiting, the function first
+//                                          creates one (word choice in emailWord, sentences written by
+//                                          Claude). The subject holds the send time of the slot.
+//   GET  ?action=plan                   -> today's plan, for the planner run after midnight:
 //                                          {date: "YYYY-MM-DD", day_name, time_zone, send: bool,
-//                                           send_time: "HH:MM", already_sent: bool}
+//                                           send_times: ["HH:MM", ...], sent_today: n}
 //   POST ?action=sent&q=<quiz id>       -> marks the quiz as sent (sent_at = now)
 //   POST ?action=create&item=<word id>  -> creates a quiz for this word: {"id": ...}; the quiz waits
 //                                          until it is sent
@@ -103,30 +106,36 @@ async function sender(req: Request, url: URL, action: string) {
   }
 
   if (action === "plan" && req.method === "GET") {
-    // For the planner run shortly after midnight: today's send time.
+    // For the planner run shortly after midnight: today's send times.
     const today = localDay();
-    const { data: rule } = await db.from("quiz_schedule").select("send, send_time")
-      .eq("user_id", USER_ID).eq("weekday", today.weekday).maybeSingle();
+    const rule = await todaysRule(today);
     return json({
       date: today.iso, day_name: today.name, time_zone: TIME_ZONE,
-      send: rule ? rule.send : true,
-      send_time: String(rule?.send_time ?? "07:00:00").slice(0, 5),
-      already_sent: await sentToday(today.iso),
+      send: rule.send, send_times: rule.times, sent_today: await sentCount(today.iso),
     });
   }
 
   if (action === "next" && req.method === "GET") {
     // Today's rule from the table quiz_schedule (weekday in the user's time zone).
     const today = localDay();
-    const { data: rule } = await db.from("quiz_schedule").select("send, label")
-      .eq("user_id", USER_ID).eq("weekday", today.weekday).maybeSingle();
-    if (rule && !rule.send) return json({ quiz: null, reason: `no quiz on ${today.name}` });
-    // At most one quiz email per day, also when the job runs twice (for example after a restart).
-    if (await sentToday(today.iso)) return json({ quiz: null, reason: "today's quiz was already sent" });
+    const rule = await todaysRule(today);
+    if (!rule.send) return json({ quiz: null, reason: `no quiz on ${today.name}` });
+    // One email per send time that has passed. A margin of 60 seconds allows for a server
+    // clock that is a little ahead. A second start of the mail job for the same send time
+    // gets no quiz.
+    const due = rule.times.filter((t) => toSeconds(t) <= today.seconds + 60).length;
+    const sent = await sentCount(today.iso);
+    if (sent >= due) {
+      return json({
+        quiz: null,
+        reason: `all quiz emails that are due were already sent (${sent} of ${rule.times.length} today)`,
+      });
+    }
     // label: a label key (vocab_items.context) or a teacher name (vocab_items.teacher); null = any word.
-    const label: string | null = rule?.label ?? null;
+    const label = rule.label;
+    const period = rule.period === "previous_week" ? previousWeek(today) : null;
 
-    // A waiting quiz (for example after a failed send) is used only if it fits today's rule.
+    // A waiting quiz (for example after a failed send) is used only if its word fits today's label.
     const { data: waiting } = await db.from("email_quizzes").select("*, vocab_items(context, teacher)")
       .eq("source", "email").is("sent_at", null).order("created_at");
     type Waiting = Quiz & { vocab_items: { context: string | null; teacher: string | null } | null };
@@ -134,16 +143,15 @@ async function sender(req: Request, url: URL, action: string) {
       .find((w) => !label || w.vocab_items?.context === label || w.vocab_items?.teacher === label) ?? null;
     if (!quiz) {
       try {
-        quiz = await createQuiz(label ? [label] : null);
+        quiz = await createQuiz(null, { email: { label, period } });
       } catch (e) {
         return json({ error: `could not create a quiz: ${(e as Error).message}` }, 500);
       }
     }
-    if (!quiz) return json({ quiz: null, reason: label ? `no words for label ${label}` : "no words" });
-    const date = today.date;
-    return json({
-      quiz: { id: quiz.id, subject: `Thai Sentence Quiz - ${date}`, html: emailHtml(quiz), text: emailText(quiz) },
-    });
+    if (!quiz) return json({ quiz: null, reason: "no words" });
+    // The subject holds the send time of the slot, so Gmail keeps the emails of one day apart.
+    const subject = `Thai Sentence Quiz - ${today.date}, ${rule.times[sent]}`;
+    return json({ quiz: { id: quiz.id, subject, html: emailHtml(quiz), text: emailText(quiz) } });
   }
 
   if (action === "notify" && req.method === "POST") {
@@ -244,25 +252,69 @@ Deno.serve(async (req) => {
 const TIME_ZONE = Deno.env.get("QUIZ_TIME_ZONE") ?? "Asia/Bangkok";
 const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
-/** Today's weekday (1 = Monday) and date (MM/DD/YYYY) in the user's time zone. */
+/** Today's weekday (1 = Monday), date and clock time in the user's time zone. */
 function localDay(at = new Date()) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
     timeZone: TIME_ZONE, weekday: "long", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
   }).formatToParts(at).map((p) => [p.type, p.value]));
   const weekday = WEEKDAYS.indexOf(parts.weekday) + 1;
   return {
     weekday, name: parts.weekday,
     date: `${parts.month}/${parts.day}/${parts.year}`,   // for the email subject
     iso: `${parts.year}-${parts.month}-${parts.day}`,    // for the server timer
+    seconds: Number(parts.hour) * 3600 + Number(parts.minute) * 60 + Number(parts.second),
   };
 }
 
-/** True when a quiz email was already sent on this local date (YYYY-MM-DD). */
-async function sentToday(iso: string) {
+/** UTC moment of 00:00 local time on a local date (YYYY-MM-DD). */
+function localMidnight(iso: string): Date {
+  const guess = Date.parse(`${iso}T00:00:00Z`);
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+    timeZone: TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(new Date(guess)).map((x) => [x.type, x.value]));
+  const shown = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute);
+  return new Date(guess - (shown - guess));
+}
+
+/** The local date `days` days after a local date (YYYY-MM-DD); negative = before. */
+function addDays(iso: string, days: number) {
+  return new Date(Date.parse(`${iso}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+}
+
+/** The calendar week before the week of `today` (Monday 00:00 to Monday 00:00, local time). */
+function previousWeek(today: { iso: string; weekday: number }): Period {
+  const monday = addDays(today.iso, 1 - today.weekday);
+  return { from: localMidnight(addDays(monday, -7)), to: localMidnight(monday) };
+}
+
+/** Number of quiz emails sent on this local date (YYYY-MM-DD). */
+async function sentCount(iso: string) {
   const since = new Date(Date.now() - 36 * 3_600_000).toISOString();
   const { data } = await db.from("email_quizzes").select("sent_at")
-    .eq("user_id", USER_ID).gte("sent_at", since);
-  return (data ?? []).some((r) => localDay(new Date(r.sent_at)).iso === iso);
+    .eq("user_id", USER_ID).eq("source", "email").gte("sent_at", since);
+  return (data ?? []).filter((r) => localDay(new Date(r.sent_at)).iso === iso).length;
+}
+
+/** "HH:MM" send times from a quiz_schedule row, sorted; at most 8. */
+function sendTimes(rule: { send_times?: string[] | null } | null): string[] {
+  const times = (rule?.send_times ?? ["07:00", "13:00", "18:00"]).map((t) => String(t).slice(0, 5));
+  return [...new Set(times)].sort().slice(0, 8);
+}
+
+const toSeconds = (hhmm: string) => Number(hhmm.slice(0, 2)) * 3600 + Number(hhmm.slice(3, 5)) * 60;
+
+/** Today's rule from quiz_schedule (weekday in the user's time zone), with defaults. */
+async function todaysRule(today: { weekday: number }) {
+  const { data } = await db.from("quiz_schedule").select("send, label, period, send_times")
+    .eq("user_id", USER_ID).eq("weekday", today.weekday).maybeSingle();
+  return {
+    send: data ? data.send as boolean : true,
+    label: (data?.label as string | null) ?? null,
+    period: (data?.period as string | null) ?? "any",
+    times: sendTimes(data),
+  };
 }
 
 const USER_ID = Deno.env.get("VOCAB_USER_ID") ?? "";
@@ -271,18 +323,30 @@ const RECENT_DAYS = 7; // a word gets at most one email quiz in this many days
 type Word = {
   id: string; thai: string; romanization: string; english: string;
   part_of_speech: string | null; entry_type: string | null; created_at: string;
+  captured_at: string | null;
 };
+
+/** A time range for the date when the user collected a word (captured_at, else created_at). */
+type Period = { from: Date; to: Date };
+
+const collectedAt = (w: { captured_at: string | null; created_at: string }) =>
+  Date.parse(w.captured_at ?? w.created_at);
 
 /**
  * Weakest word first:
  *   1. words whose most recent quiz answer was wrong (most recent wrong answer first),
  *   2. words that were never quizzed (oldest saved word first),
  *   3. all other words (word with the oldest last quiz first).
- * Words that had an email quiz in the last RECENT_DAYS days are skipped.
+ * Words that had an email quiz in the last RECENT_DAYS days are skipped. If that leaves
+ * no word: with reuse = true all words of the list are used again; with reuse = false the
+ * answer is null (the caller then tries the next word list).
  */
-async function chooseWord(labels: string[] | null, itemId?: string, exclude: string[] = []): Promise<Word | null> {
+async function chooseWord(
+  labels: string[] | null, itemId?: string, exclude: string[] = [],
+  opts: { period?: Period | null; reuse?: boolean } = {},
+): Promise<Word | null> {
   let query = db.from("vocab_items")
-    .select("id, thai, romanization, english, part_of_speech, entry_type, created_at")
+    .select("id, thai, romanization, english, part_of_speech, entry_type, created_at, captured_at")
     .eq("user_id", USER_ID).is("deleted_at", null).is("duplicate_of", null)
     .not("thai", "is", null).not("english", "is", null).not("romanization", "is", null);
   if (itemId) {
@@ -320,14 +384,36 @@ async function chooseWord(labels: string[] | null, itemId?: string, exclude: str
     return [2, Date.parse(l.at)];                                // others: oldest quiz first
   };
   // If every word was quizzed recently (small label lists), use all words again.
-  const allowed = ((words ?? []) as Word[]).filter((w) => !excluded.has(w.id));
+  const period = opts.period;
+  const allowed = ((words ?? []) as Word[]).filter((w) => !excluded.has(w.id) &&
+    (!period || (collectedAt(w) >= period.from.getTime() && collectedAt(w) < period.to.getTime())));
   let candidates = allowed.filter((w) => !skip.has(w.id));
-  if (candidates.length === 0) candidates = allowed;
+  if (candidates.length === 0 && opts.reuse !== false) candidates = allowed;
   candidates.sort((a, b) => {
     const [ga, ta] = rank(a), [gb, tb] = rank(b);
     return ga - gb || ta - tb;
   });
   return candidates[0] ?? null;
+}
+
+/**
+ * Word choice for quiz emails. Tries these word lists in order and uses the first one that
+ * has a word without an email quiz in the last RECENT_DAYS days:
+ *   1. label + period, 2. label + any time, 3. any word + any time.
+ * If list 3 has no such word either, all its words are used again.
+ */
+async function emailWord(label: string | null, period: Period | null, exclude: string[]) {
+  const labels = label ? [label] : null;
+  const lists: { labels: string[] | null; period: Period | null }[] = [];
+  if (period) lists.push({ labels, period });
+  if (labels) lists.push({ labels, period: null });
+  lists.push({ labels: null, period: null });
+  for (let i = 0; i < lists.length; i++) {
+    const last = i === lists.length - 1;
+    const word = await chooseWord(lists[i].labels, undefined, exclude, { period: lists[i].period, reuse: last });
+    if (word) return word;
+  }
+  return null;
 }
 
 // Claude romanizes each sentence word by word; the function joins the words. The joined
@@ -438,7 +524,19 @@ function check(w: Word, q: Written) {
   if (q.distractors.length !== 5) throw new Error(`expected 5 distractors, got ${q.distractors.length}`);
   const all = [q.correct.thai, ...q.distractors.map((d) => d.thai)];
   if (new Set(all).size !== all.length) throw new Error("two sentences are the same");
-  if (q.distractors.some((d) => d.thai.includes(w.thai))) throw new Error("a distractor contains the word");
+  // Whole words only: เปิดคดี (open a case) is a good distractor for ปิดคดี (close a case),
+  // although its letters contain ปิดคดี.
+  const target = w.thai.replace(/\s+/g, "");
+  const hasWord = (s: Sentence) => s.words.some((_, i) => {
+    let run = "";
+    for (const x of s.words.slice(i)) {
+      run += x.thai.replace(/\s+/g, "");
+      if (run === target) return true;
+      if (run.length >= target.length) return false;
+    }
+    return false;
+  });
+  if (q.distractors.some(hasWord)) throw new Error("a distractor contains the word");
   for (const s of [q.correct, ...q.distractors]) {
     // Spaces are ignored: Thai uses them between phrases (for example after ๆ), and the
     // word list leaves them out.
@@ -449,26 +547,37 @@ function check(w: Word, q: Written) {
 
 type CreateOptions = {
   itemId?: string; exclude?: string[];
+  /** Quiz email: word choice by emailWord with this label and period (null = any time). */
+  email?: { label: string | null; period: Period | null };
   source?: "email" | "app"; labelsKey?: string | null; shown?: boolean;
 };
 
 async function createQuiz(labels: string[] | null, opts: CreateOptions = {}): Promise<Quiz | null> {
   if (!USER_ID) throw new Error("secret VOCAB_USER_ID is not set");
-  const word = await chooseWord(labels, opts.itemId, opts.exclude);
-  if (!word) return null;
-
+  // If the quiz for a word fails twice, the next word in the queue is used (at most 3
+  // words), so one difficult word cannot stop the daily quiz. A given itemId has no fallback.
+  const skipped = [...(opts.exclude ?? [])];
+  let word: Word | null = null;
   let written: Written | null = null;
   let lastError: Error | null = null;
-  for (let attempt = 0; attempt < 2 && !written; attempt++) {
-    try {
-      const q = await askClaude(prompt(word), QUIZ_SCHEMA) as Written;
-      check(word, q);
-      written = q;
-    } catch (e) {
-      lastError = e as Error;
+  for (let w = 0; w < (opts.itemId ? 1 : 3) && !written; w++) {
+    word = opts.email && !opts.itemId
+      ? await emailWord(opts.email.label, opts.email.period, skipped)
+      : await chooseWord(labels, opts.itemId, skipped);
+    if (!word) return null;
+    for (let attempt = 0; attempt < 2 && !written; attempt++) {
+      try {
+        const q = await askClaude(prompt(word), QUIZ_SCHEMA) as Written;
+        check(word, q);
+        written = q;
+      } catch (e) {
+        lastError = e as Error;
+        console.error(`quiz for ${word.thai} failed: ${lastError.message}`);
+      }
     }
+    skipped.push(word.id);
   }
-  if (!written) throw lastError ?? new Error("quiz could not be written");
+  if (!written || !word) throw lastError ?? new Error("quiz could not be written");
 
   const options: Option[] = [
     { ...romanized(written.correct), correct: true },

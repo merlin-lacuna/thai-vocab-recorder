@@ -179,7 +179,7 @@ git commit -m "practice: speech-to-text clients and timestamp test"
 ### Task 2: Database migration
 
 **Files:**
-- Create: `supabase/migrations/20261212120000_practice.sql`
+- Create: `supabase/migrations/20261212130000_practice.sql`
 
 **Step 1: Write the migration**
 
@@ -259,7 +259,7 @@ Expected: the command ends with "Finished supabase db reset". If Docker or the C
 **Step 3: Commit**
 
 ```bash
-git add supabase/migrations/20261212120000_practice.sql
+git add supabase/migrations/20261212130000_practice.sql
 git commit -m "practice: table practice_attempts, view practice_stats, word columns"
 ```
 

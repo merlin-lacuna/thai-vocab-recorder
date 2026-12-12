@@ -75,6 +75,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.thaivocab.boox.ink.InkView
 import app.thaivocab.core.data.CaptureContext
+import app.thaivocab.core.data.filterEntries
+import app.thaivocab.core.data.usedLabels
 import app.thaivocab.core.data.Transcription
 import app.thaivocab.core.data.VocabEntry
 import app.thaivocab.core.ui.LabelActionDialog

@@ -1,14 +1,12 @@
-package app.thaivocab.boox.ui
+package app.thaivocab.core.data
 
-import app.thaivocab.core.data.CaptureContext
-import app.thaivocab.core.data.VocabEntry
 
 /**
  * Text for comparing: lower case, and Latin letters without their accents, so the search
  * text "plom" finds the romanization "bplɔɔm" only by its plain letters and "mai" finds "mâi".
  * Thai vowel and tone marks are outside the removed range and stay.
  */
-internal fun plain(text: String): String =
+fun plain(text: String): String =
     java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD)
         .filterNot { it in '̀'..'ͯ' }
         .lowercase()

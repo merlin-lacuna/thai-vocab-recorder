@@ -59,6 +59,8 @@ fun EditDialog(
     contextOptions: List<CaptureContext> = CaptureContext.BUILT_IN,
     onRemoveOwnRecording: () -> Unit = {},
     onRemoveNativeClip: () -> Unit = {},
+    onPlayEnglish: () -> Unit = {},
+    onRemoveEnglishClip: () -> Unit = {},
 ) {
     var thai by remember { mutableStateOf(entry.thai.orEmpty()) }
     var confirmRemove by remember { mutableStateOf<String?>(null) }
@@ -101,12 +103,31 @@ fun EditDialog(
                     label = { Text("Notes (meaning, where you heard it…)") },
                     modifier = Modifier.fillMaxWidth(),
                 )
+                // The English clip: what the server heard, and the clip itself.
+                if (entry.englishAudioFile != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "My English: " + (entry.writtenEnglish ?: "(not transcribed yet)"),
+                            Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                        )
+                        IconButton(onClick = onPlayEnglish) { Icon(Icons.Filled.PlayArrow, contentDescription = "Play my English") }
+                    }
+                }
                 // Clips can be removed one by one; the word stays.
                 if (entry.audioFile != null) {
                     TextButton(onClick = {
                         if (confirmRemove == "own") onRemoveOwnRecording() else confirmRemove = "own"
                     }) {
                         Text(if (confirmRemove == "own") "Really remove my recording?" else "Remove my recording",
+                            color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                if (entry.englishAudioFile != null) {
+                    TextButton(onClick = {
+                        if (confirmRemove == "english") onRemoveEnglishClip() else confirmRemove = "english"
+                    }) {
+                        Text(if (confirmRemove == "english") "Really remove my English clip?" else "Remove my English clip",
                             color = MaterialTheme.colorScheme.error)
                     }
                 }

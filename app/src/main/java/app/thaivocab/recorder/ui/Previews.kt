@@ -48,7 +48,7 @@ object SampleData {
 @Composable
 fun PreviewList() = ThaiVocabTheme(darkTheme = false) {
     MainContent(
-        entries = SampleData.entries, recording = false, message = null, connected = true, syncError = null,
+        entries = SampleData.entries, recording = null, message = null, connected = true, syncError = null,
         playingId = "2", playProgress = { 0.6f }, updateBuild = 21,
     )
 }
@@ -56,14 +56,14 @@ fun PreviewList() = ThaiVocabTheme(darkTheme = false) {
 @Preview(name = "List – dark", showBackground = true, heightDp = 780, widthDp = 412)
 @Composable
 fun PreviewListDark() = ThaiVocabTheme(darkTheme = true) {
-    MainContent(entries = SampleData.entries, recording = false, message = null, connected = true, syncError = null)
+    MainContent(entries = SampleData.entries, recording = null, message = null, connected = true, syncError = null)
 }
 
 @Preview(name = "Recording", showBackground = true, heightDp = 780, widthDp = 412)
 @Composable
 fun PreviewRecording() = ThaiVocabTheme(darkTheme = false) {
     MainContent(
-        entries = SampleData.entries.drop(1), recording = true, message = null, connected = true, syncError = null,
+        entries = SampleData.entries.drop(1), recording = Clip.THAI, message = null, connected = true, syncError = null,
         captureContext = CaptureContext.KRU_AE,
         nativeMode = true,
         levels = List(60) { i -> if (i < 15) 0f else (0.05f + 0.6f * kotlin.math.abs(kotlin.math.sin(i / 3.0)).toFloat()) },
@@ -75,7 +75,7 @@ fun PreviewRecording() = ThaiVocabTheme(darkTheme = false) {
 @Composable
 fun PreviewEmpty() = ThaiVocabTheme(darkTheme = false) {
     MainContent(
-        entries = emptyList(), recording = false, message = "Hold the button while you speak",
+        entries = emptyList(), recording = null, message = "Hold the button while you speak",
         connected = false, syncError = null,
     )
 }
@@ -84,4 +84,23 @@ fun PreviewEmpty() = ThaiVocabTheme(darkTheme = false) {
 @Composable
 fun PreviewEditDialog() = ThaiVocabTheme(darkTheme = false) {
     EditDialog(entry = SampleData.entries[1], onDismiss = {}, onSave = { _, _, _ -> }, onDelete = {}, onPlay = {})
+}
+
+@Preview(name = "Draft: Thai and English recorded", showBackground = true, heightDp = 780, widthDp = 412)
+@Composable
+fun PreviewDraft() = ThaiVocabTheme(darkTheme = false) {
+    MainContent(
+        entries = SampleData.entries, recording = null, message = null, connected = true, syncError = null,
+        draft = Draft("d", thaiFile = "/sample/d.wav", englishFile = "/sample/d-en.wav", native = false),
+    )
+}
+
+@Preview(name = "Search open", showBackground = true, heightDp = 780, widthDp = 412)
+@Composable
+fun PreviewSearch() = ThaiVocabTheme(darkTheme = false) {
+    MainContent(
+        entries = SampleData.entries, recording = null, message = null, connected = true, syncError = null,
+        searchOpen = true, query = "", labelFilter = CaptureContext.KRU_BOOM.id,
+        draft = Draft("d", thaiFile = "/sample/d.wav", englishFile = null, native = false),
+    )
 }
