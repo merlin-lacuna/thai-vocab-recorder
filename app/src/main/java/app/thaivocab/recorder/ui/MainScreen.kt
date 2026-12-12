@@ -248,9 +248,13 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
         onCameraClick = {
             val uri = vm.signReader.newCameraTarget()
             cameraUri = uri
-            camera.launch(uri)
+            // launch() fails when the phone has no camera app.
+            runCatching { camera.launch(uri) }.onFailure { vm.showMessage("No camera app found.") }
         },
-        onGalleryClick = { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+        onGalleryClick = {
+            runCatching { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                .onFailure { vm.showMessage("No gallery app found.") }
+        },
     )
 
     editing?.let { entry ->
