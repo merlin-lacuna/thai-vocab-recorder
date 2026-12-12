@@ -116,5 +116,7 @@ fun PreviewPhotoMode() = ThaiVocabTheme(darkTheme = false) {
         entries = listOf(SampleData.signEntry) + SampleData.entries.drop(1),
         recording = null, message = null, connected = true, syncError = null,
         photoMode = true,
+        // An unsent recording: Photo mode shows a line about it.
+        draft = Draft("d", thaiFile = "/sample/d.wav", englishFile = null, native = false),
     )
 }

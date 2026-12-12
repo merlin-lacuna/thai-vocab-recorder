@@ -486,7 +486,8 @@ private fun RecordSection(
     onCameraClick: () -> Unit = {},
     onGalleryClick: () -> Unit = {},
 ) {
-    ModeSwitch(photoMode, onPhotoModeChange)
+    // The mode cannot change while a clip is being recorded.
+    ModeSwitch(photoMode, onPhotoModeChange, enabled = recording == null)
 
     // Context labels near the record buttons, in reach of the thumb.
     ContextBar(
@@ -507,10 +508,15 @@ private fun RecordSection(
     ) {
         if (recording != null && !photoMode) {
             Waveform(levels, Modifier.fillMaxSize())
-        } else {
-            message?.let {
-                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-            }
+        } else if (message != null) {
+            Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+        } else if (photoMode && draft?.thaiFile != null) {
+            // The draft stays while Photo mode is on; only Voice mode has the Send button.
+            Text(
+                "Unsent recording – switch to Voice to send it",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+            )
         }
     }
 
@@ -599,18 +605,20 @@ private fun RecordSection(
 /** "Voice / Photo" switch: the main button records a clip, or takes a photo of a sign. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ModeSwitch(photoMode: Boolean, onChange: (Boolean) -> Unit) {
+private fun ModeSwitch(photoMode: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true) {
     Box(Modifier.fillMaxWidth().padding(top = 12.dp), contentAlignment = Alignment.Center) {
         SingleChoiceSegmentedButtonRow {
             SegmentedButton(
                 selected = !photoMode,
                 onClick = { onChange(false) },
+                enabled = enabled,
                 shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
                 icon = { SegmentedButtonDefaults.Icon(!photoMode) { Icon(Icons.Filled.Mic, null, Modifier.size(18.dp)) } },
             ) { Text("Voice") }
             SegmentedButton(
                 selected = photoMode,
                 onClick = { onChange(true) },
+                enabled = enabled,
                 shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
                 icon = { SegmentedButtonDefaults.Icon(photoMode) { Icon(Icons.Filled.PhotoCamera, null, Modifier.size(18.dp)) } },
             ) { Text("Photo") }
