@@ -41,12 +41,13 @@ function json(body: unknown, status = 200): Response {
 }
 
 // Created once per instance. Reads ANTHROPIC_API_KEY from the environment.
-// 80 s limit and one retry inside the SDK.
+// 75 s limit and no retry, so the server answers before the phone stops
+// waiting (90 s).
 let anthropic: Anthropic | null = null;
 
 // deno-lint-ignore no-explicit-any
 async function readSign(image: string): Promise<any> {
-  anthropic ??= new Anthropic({ timeout: 80_000, maxRetries: 1 });
+  anthropic ??= new Anthropic({ timeout: 75_000, maxRetries: 0 });
   const response = await anthropic.beta.messages.create({
     model: Deno.env.get("READ_MODEL") ?? "claude-opus-5-5",
     max_tokens: 4000,

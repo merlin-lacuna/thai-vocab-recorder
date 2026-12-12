@@ -192,11 +192,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 error = if (phrases.isEmpty()) "No Thai text found" else null)
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
-            val text = if (e is IOException && e !is HttpException) "No internet connection." else e.message
-            SignState(photo, reading = false, error = text ?: "Cannot read the sign")
+            SignState(photo, reading = false, error = readError(e))
         }
         // The user can close the screen while the server works: then the answer is not shown.
         if (_sign.value?.photo === photo) _sign.value = next
+    }
+
+    /** The short text that the Sign screen shows when the server could not read the photo. */
+    private fun readError(e: Exception): String = when (e) {
+        is java.net.SocketTimeoutException -> "The server did not answer in time. Try again."
+        is HttpException -> {
+            // The server function answers {"error": "..."} when it fails.
+            val error = runCatching { org.json.JSONObject(e.body).optString("error") }
+                .getOrNull()?.takeIf { it.isNotBlank() }
+            if (error != null) "The server could not read the sign: ${error.take(200)}"
+            else "The server could not read the sign (HTTP ${e.code})."
+        }
+        is IOException -> "No internet connection."
+        else -> e.message ?: "Cannot read the sign"
     }
 
     /** Selects the phrase, or removes the selection. */
