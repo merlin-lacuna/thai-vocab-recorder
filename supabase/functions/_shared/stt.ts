@@ -30,23 +30,34 @@ export async function elevenlabsStt(
   return { text: (json.text ?? "").trim(), pieces, raw: json };
 }
 
-/** Paxa speech-to-text. `pieces` holds one entry for each word that Paxa returns. */
+/**
+ * Paxa speech-to-text. `pieces` holds one entry for each word that Paxa returns.
+ * Paxa answers 429 when the plan's request limit for one minute is used up; the call
+ * then waits and tries again, at most [tries] times in total.
+ */
 export async function paxaStt(
-  audio: Blob, apiKey: string, fileName = "clip.wav", model = "paxa-stt-lite-v1-preview",
+  audio: Blob, apiKey: string, fileName = "clip.wav", model = "paxa-stt-lite-v1-preview", tries = 3,
 ): Promise<SttResult> {
-  const form = new FormData();
-  form.append("audio", audio, fileName);
-  form.append("model", model);
-  form.append("timestamps", "word");
-  form.append("language", "th");
-  const res = await fetch("https://api.paxalabs.com/v1/stt", {
-    method: "POST", headers: { Authorization: `Bearer ${apiKey}` }, body: form, signal: AbortSignal.timeout(45_000),
-  });
-  const body = await res.text();
-  if (!res.ok) throw new Error(`Paxa ${res.status}: ${body.slice(0, 300)}`);
-  const json = JSON.parse(body);
-  if (json.title && json.text === undefined) throw new Error(`Paxa: ${json.title}`);
-  // deno-lint-ignore no-explicit-any
-  const pieces = (json.words ?? []).map((w: any) => ({ text: w.text ?? w.word ?? "", start: w.start, end: w.end }));
-  return { text: (json.text ?? "").trim(), pieces, raw: json };
+  for (let attempt = 1; ; attempt++) {
+    const form = new FormData();
+    form.append("audio", audio, fileName);
+    form.append("model", model);
+    form.append("timestamps", "word");
+    form.append("language", "th");
+    const res = await fetch("https://api.paxalabs.com/v1/stt", {
+      method: "POST", headers: { Authorization: `Bearer ${apiKey}` }, body: form, signal: AbortSignal.timeout(45_000),
+    });
+    const body = await res.text();
+    if (res.status === 429 && attempt < tries) {
+      const seconds = Number(res.headers.get("retry-after")) || 5 * attempt;
+      await new Promise((done) => setTimeout(done, Math.min(seconds, 20) * 1000));
+      continue;
+    }
+    if (!res.ok) throw new Error(`Paxa ${res.status}: ${body.slice(0, 300)}`);
+    const json = JSON.parse(body);
+    if (json.title && json.text === undefined) throw new Error(`Paxa: ${json.title}`);
+    // deno-lint-ignore no-explicit-any
+    const pieces = (json.words ?? []).map((w: any) => ({ text: w.text ?? "", start: w.start, end: w.end }));
+    return { text: (json.text ?? "").trim(), pieces, raw: json };
+  }
 }
