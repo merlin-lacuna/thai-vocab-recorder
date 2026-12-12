@@ -63,6 +63,7 @@ fun PracticeScreen(vm: PracticeActions) {
                 else -> {
                     TopBar(vm)
                     UpdateBanner(vm)
+                    EarlierFailedLine(vm)
                     when (s) {
                         is Screen.Round -> RoundView(vm, s)
                         is Screen.Loading -> Message {
@@ -212,6 +213,28 @@ private fun SettingsDialog(vm: PracticeActions, onClose: () -> Unit) {
         },
         confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
     )
+}
+
+/**
+ * The line for an attempt of an earlier round that has a score and is not on the server
+ * with that score. "Discard" deletes the attempt on the server and the local recording.
+ */
+@Composable
+private fun EarlierFailedLine(vm: PracticeActions) {
+    val failed by vm.earlierFailed.collectAsState()
+    if (!failed) return
+    Card(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("An earlier attempt was not saved.", color = MaterialTheme.colorScheme.onErrorContainer)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = vm::retryEarlier, modifier = Modifier.heightIn(min = 48.dp)) { Text("Try again") }
+                OutlinedButton(onClick = vm::discardEarlier, modifier = Modifier.heightIn(min = 48.dp)) { Text("Discard") }
+            }
+        }
+    }
 }
 
 /** The banner for a new version of the app, with the install button or the download progress. */

@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
@@ -129,6 +130,7 @@ private fun matches(matches: Int, checked: Int): String =
 @Composable
 private fun AttemptList(vm: PracticeActions, d: Detail) {
     var toDelete by remember { mutableStateOf<Attempt?>(null) }
+    var toScore by remember { mutableStateOf<Attempt?>(null) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
         item {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -147,7 +149,10 @@ private fun AttemptList(vm: PracticeActions, d: Detail) {
                 Text("This item has no attempts.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodyLarge)
             }
             else -> items(d.attempts, key = { it.id }) { a ->
-                AttemptRow(a, playing = d.playingId == a.id, onPlay = { vm.playAttempt(a) }, onDelete = { toDelete = a })
+                AttemptRow(
+                    a, playing = d.playingId == a.id,
+                    onPlay = { vm.playAttempt(a) }, onScore = { toScore = a }, onDelete = { toDelete = a },
+                )
                 HorizontalDivider()
             }
         }
@@ -161,11 +166,31 @@ private fun AttemptList(vm: PracticeActions, d: Detail) {
             dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Cancel") } },
         )
     }
+    toScore?.let { a ->
+        AlertDialog(
+            onDismissRequest = { toScore = null },
+            title = { Text(if (a.score == null) "Score of this attempt" else "Change the score") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Attempt of ${dateText(a.createdAt)}")
+                    ScoreButtons(enabled = true, current = a.score, onScore = { toScore = null; vm.setAttemptScore(a, it) }, height = 56)
+                    Text(
+                        "1 = far from the model · 5 = same as the model",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { toScore = null }) { Text("Cancel") } },
+        )
+    }
 }
 
-/** One attempt. A tap on the row plays the clip while the clip exists. The button on the right deletes the attempt. */
+/**
+ * One attempt. A tap on the row plays the clip while the clip exists. A tap on the score
+ * opens the window with the five score buttons. The button on the right deletes the attempt.
+ */
 @Composable
-private fun AttemptRow(a: Attempt, playing: Boolean, onPlay: () -> Unit, onDelete: () -> Unit) {
+private fun AttemptRow(a: Attempt, playing: Boolean, onPlay: () -> Unit, onScore: () -> Unit, onDelete: () -> Unit) {
     val hasClip = a.audioPath != null
     Row(
         Modifier.fillMaxWidth().clickable(enabled = hasClip, onClickLabel = "Play the recording", onClick = onPlay)
@@ -182,18 +207,25 @@ private fun AttemptRow(a: Attempt, playing: Boolean, onPlay: () -> Unit, onDelet
             }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                dateText(a.createdAt) + " · " + (a.score?.let { "score $it" } ?: "no score"),
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            ServiceMark("ElevenLabs", a.elevenlabs.match, a.elevenlabs.error != null)
-            ServiceMark("Paxa", a.paxa.match, a.paxa.error != null)
+            Text(dateText(a.createdAt), style = MaterialTheme.typography.bodyLarge)
+            // rowMarks gives no mark for an attempt without a score.
+            rowMarks(a).forEach { ServiceMark(it.service, it.match, failed = it.match == null) }
             if (!hasClip) {
                 Text(
                     "The clip was deleted after 30 days",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        }
+        OutlinedButton(
+            onClick = onScore, modifier = Modifier.padding(start = 8.dp).heightIn(min = 48.dp),
+            contentPadding = PaddingValues(start = 12.dp, end = 10.dp),
+        ) {
+            Text(a.score?.let { "score $it" } ?: "no score")
+            Icon(
+                Icons.Filled.Edit, contentDescription = if (a.score == null) "Set the score" else "Change the score",
+                Modifier.padding(start = 6.dp).size(16.dp),
+            )
         }
         IconButton(onClick = onDelete) { Icon(Icons.Filled.Delete, contentDescription = "Delete this attempt") }
     }

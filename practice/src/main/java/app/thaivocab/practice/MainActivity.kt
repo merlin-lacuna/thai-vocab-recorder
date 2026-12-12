@@ -45,9 +45,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** A recording ends when the app leaves the foreground. */
+    /** A recording ends and the sound stops when the app leaves the foreground. */
     override fun onStop() {
         super.onStop()
-        vm.recordStop()
+        vm.leaveForeground()
     }
 }

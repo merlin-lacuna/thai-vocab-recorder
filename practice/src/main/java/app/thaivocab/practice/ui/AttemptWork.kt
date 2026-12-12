@@ -1,17 +1,18 @@
 package app.thaivocab.practice.ui
 
 import app.thaivocab.practice.Attempt
-import app.thaivocab.practice.PracticeApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.UUID
 import javax.net.ssl.SSLException
 
 /** The text that the screens show for a failed call. */
@@ -21,138 +22,229 @@ fun errorMessage(e: Throwable): String = when (e) {
     else -> e.message?.takeIf { it.isNotBlank() } ?: e.toString()
 }
 
+/** The server calls that [AttemptWork] makes. PracticeApi implements them; the unit tests use a copy in memory. */
+interface AttemptApi {
+    /**
+     * Uploads the clip and writes the row of the attempt [id]. A second call with the same
+     * [id] writes the same clip path and the same row again.
+     */
+    suspend fun saveAttempt(id: String, itemId: String, wav: File)
+    /** Asks the server to transcribe and compare an attempt; returns the row with the results. */
+    suspend fun process(attemptId: String): Attempt
+    suspend fun setScore(attemptId: String, score: Int)
+    /** Deletes the clip and the row. An attempt that does not exist is not an error. */
+    suspend fun deleteAttempt(attemptId: String)
+}
+
 /**
- * The server calls for the recordings of one practice round, in this order:
- * 1. delete the attempts of earlier recordings of the round,
- * 2. upload the last recording as a new attempt,
- * 3. save the score, when the user has tapped one,
- * 4. ask the server for the transcriptions (`process`).
- * A step that is done is not run again, so [retry] continues at the failed step.
+ * The server calls for the recordings of one practice round.
+ *
+ * The functions [newRecording], [setScore], [retry] and [discard] only write down what
+ * the user wants, and start a run. A run holds [lock], so two runs never make calls at the
+ * same time, and no run is cancelled. Before each call, a run reads what the user wants at
+ * that moment:
+ * 1. delete the attempts of all recordings that are not the last recording (after
+ *    [discard]: of all recordings),
+ * 2. save the last recording as an attempt,
+ * 3. save the score, when the saved score is not the tapped score.
+ * The transcription call (`process`) starts after step 2 and runs outside [lock], so a new
+ * recording does not wait for it. Its answer is dropped when it is not for the last recording.
+ *
  * Call all functions on the main thread. [onChange] runs on the main thread after
- * [result] or [error] changed.
+ * [result], [error] or [settled] changed.
  */
 class AttemptWork(
-    private val api: PracticeApi,
+    private val api: AttemptApi,
     private val scope: CoroutineScope,
     private val itemId: String,
+    /** Makes the id of an attempt, once for each recording. A repeated save uses the same id. */
+    private val newId: () -> String = { UUID.randomUUID().toString() },
     private val onChange: (AttemptWork) -> Unit,
 ) {
+    private class Recording(val id: String, val file: File) {
+        /** True from the start of the first save call: the clip or the row can exist on the server. */
+        var sent = false
+        var saved = false
+        var savedScore: Int? = null
+        var processRuns = false
+    }
+
     /** The row from the server with the transcriptions of the last recording. */
     var result: Attempt? = null
         private set
 
-    /** The message of the failed step; null while no step has failed. */
-    var error: String? = null
+    /** The message of a failed delete, save or score call; null while none has failed. */
+    var saveError: String? = null
         private set
+
+    /** The message of a failed `process` call. */
+    var processError: String? = null
+        private set
+
+    /** The message of the failed call; null while no call has failed. */
+    val error: String? get() = saveError ?: processError
 
     var score: Int? = null
         private set
 
-    private var file: File? = null
-    private var savedId: String? = null
-    private val oldIds = mutableListOf<String>()
-    private var scoreSaved = false
-    private var scoreCallRuns = false
-    private var job: Job? = null
+    /** Id of the attempt of the last recording; null before the first recording and after [discard]. */
+    val attemptId: String? get() = last?.id
 
-    /** A new recording replaces the recording before it. Its attempt on the server is deleted first. */
+    /**
+     * True when no call is left: the last recording and the tapped score are on the server,
+     * or, after [discard], no attempt and no file of this round exists any more.
+     */
+    val settled: Boolean
+        get() = if (discarded) old.isEmpty()
+        else old.isEmpty() && last.let { it != null && it.saved && score != null && it.savedScore == score }
+
+    private var last: Recording? = null
+    /** Recordings that are not the last one. Step 1 deletes their attempts and files. */
+    private val old = mutableListOf<Recording>()
+    private var discarded = false
+    /** Goes up with each call of a public function. A run compares it to see a new wish of the user. */
+    private var version = 0
+    private val lock = Mutex()
+    private val jobs = mutableListOf<Job>()
+
+    /** A new recording replaces the recording before it. The attempt of that recording is deleted before the save. */
     fun newRecording(wav: File) {
-        // Cancelled here, not in the new job: after this line the job of the recording before
-        // cannot set [result] any more.
-        val before = job?.also { it.cancel() }
+        if (discarded) { wav.delete(); return }
+        last?.let { old += it }
+        last = Recording(newId(), wav)
         result = null
-        error = null
-        job = scope.launch {
-            before?.join()
-            savedId?.let { oldIds += it }
-            savedId = null
-            file?.takeIf { it != wav }?.delete()
-            file = wav
-            steps()
+        saveError = null
+        processError = null
+        start()
+    }
+
+    /** Saves [value] as the score of the last recording. A second call replaces the first score. */
+    fun setScore(value: Int) {
+        score = value
+        start()
+    }
+
+    /** For a score that another part of the app has written to the attempt on the server. */
+    fun scoreWritten(value: Int) {
+        score = value
+        val rec = last
+        // Without a saved attempt in this object, a run writes the score again after the save.
+        if (rec != null && rec.saved) rec.savedScore = value else start()
+    }
+
+    /** Runs the failed calls again. */
+    fun retry() {
+        if (last == null && old.isEmpty()) return
+        saveError = null
+        processError = null
+        onChange(this)
+        start()
+    }
+
+    /**
+     * For a round that ends without a score, or an attempt that the user does not want:
+     * deletes the attempts of all recordings of the round on the server, and the files.
+     * Returns the job of the run.
+     */
+    fun discard(): Job {
+        discarded = true
+        last?.let { old += it }
+        last = null
+        result = null
+        saveError = null
+        processError = null
+        return start()
+    }
+
+    /** Waits until all runs and `process` calls of this object have ended. */
+    suspend fun join() {
+        while (true) {
+            val active = jobs.filter { it.isActive }
+            if (active.isEmpty()) return
+            active.joinAll()
         }
     }
 
-    /** Saves the score at once when the attempt exists; otherwise step 3 saves it after the upload. */
-    fun setScore(value: Int) {
-        score = value
-        scoreSaved = false
-        launchScore()
+    private fun start(): Job {
+        version++
+        return launchJob { lock.withLock { run() } }
     }
 
-    /** Runs the steps again from the failed step. While the steps run, only the save of the score runs again. */
-    fun retry() {
-        if (file == null) return
-        error = null
-        onChange(this)
-        if (job?.isActive == true) launchScore() else job = scope.launch { steps() }
+    private fun launchJob(block: suspend () -> Unit): Job {
+        jobs.removeAll { !it.isActive }
+        return scope.launch { block() }.also { jobs += it }
     }
 
-    private fun launchScore() {
-        scope.launch {
+    /** Makes calls until nothing is left to do, or until a call fails. */
+    private suspend fun run() {
+        while (true) {
+            val seen = version
             try {
-                saveScore()
+                if (!step()) {
+                    // All calls of this run had success: an error of a run before it is not true any more.
+                    saveError = null
+                    break
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                fail(e)
+                // The user changed the wish during the failed call (for example with a new
+                // recording): the next step reads the new wish.
+                if (seen != version) continue
+                saveError = errorMessage(e)
+                break
             }
         }
-    }
-
-    /** For a round that ends without a score: stops the steps and deletes the round's attempts on the server. */
-    fun discard() {
-        val before = job?.also { it.cancel() }
-        job = scope.launch {
-            before?.join()
-            savedId?.let { oldIds += it }
-            savedId = null
-            file?.delete()
-            // A failed call leaves an attempt without a score on the server. The statistics do not count it.
-            runCatching { for (id in oldIds.toList()) { api.deleteAttempt(id); oldIds -= id } }
-        }
-    }
-
-    private suspend fun steps() {
-        try {
-            while (oldIds.isNotEmpty()) {
-                api.deleteAttempt(oldIds.first())
-                oldIds.removeAt(0)
-            }
-            if (savedId == null) {
-                val wav = file ?: return
-                // Not cancellable: the id of an uploaded attempt must reach this object, so that a
-                // new recording can delete the attempt.
-                withContext(NonCancellable) { savedId = api.saveAttempt(itemId, wav) }
-                wav.delete()
-            }
-            saveScore()
-            if (result == null) result = api.process(savedId!!)
-            // A second time: the user can tap the score while `process` runs, and that save can fail.
-            saveScore()
-            error = null
-            onChange(this)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            fail(e)
-        }
-    }
-
-    private suspend fun saveScore() {
-        val value = score ?: return
-        val id = savedId ?: return
-        if (scoreSaved || scoreCallRuns) return
-        scoreCallRuns = true
-        try {
-            api.setScore(id, value)
-            scoreSaved = true
-        } finally {
-            scoreCallRuns = false
-        }
-    }
-
-    private fun fail(e: Exception) {
-        error = errorMessage(e)
         onChange(this)
+    }
+
+    /** Makes the first call that is needed now. Returns false when no call is needed. */
+    private suspend fun step(): Boolean {
+        val stale = old.firstOrNull()
+        if (stale != null) {
+            if (stale.sent) api.deleteAttempt(stale.id)
+            stale.file.delete()
+            old -= stale
+            return true
+        }
+        val rec = last ?: return false
+        if (!rec.saved) {
+            rec.sent = true
+            api.saveAttempt(rec.id, itemId, rec.file)
+            rec.saved = true
+            // After a new recording or a discard during the upload, `rec` is in `old` now and step 1 deletes it.
+            if (rec === last) {
+                rec.file.delete()
+                startProcess(rec)
+            }
+            return true
+        }
+        val wanted = score
+        if (wanted != null && rec.savedScore != wanted) {
+            api.setScore(rec.id, wanted)
+            rec.savedScore = wanted
+            return true
+        }
+        // [retry] removes the error of a failed `process` call, and the call starts again here.
+        if (result == null && processError == null) startProcess(rec)
+        return false
+    }
+
+    /** Starts the `process` call for [rec] without [lock]. The answer is used only while [rec] is the last recording. */
+    private fun startProcess(rec: Recording) {
+        if (rec.processRuns) return
+        rec.processRuns = true
+        launchJob {
+            try {
+                val row = api.process(rec.id)
+                if (rec === last) { result = row; processError = null; onChange(this) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (rec === last) { processError = errorMessage(e); onChange(this) }
+            } finally {
+                rec.processRuns = false
+            }
+        }
     }
 }

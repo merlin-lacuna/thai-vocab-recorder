@@ -41,11 +41,13 @@ sealed interface Screen {
         val canWordByWord: Boolean = false,
         /** The score that the user tapped; null before the phase [Phase.Scored]. */
         val score: Int? = null,
+        /** True after a tap on the score in the phase [Phase.Scored]: the five score buttons are shown in its place. */
+        val changeScore: Boolean = false,
         /** The row from the server after `process`. The screen reads it through [resultView] only. */
         val attempt: Attempt? = null,
         /** The message of a failed save, score or `process` call. */
         val serverError: String? = null,
-        /** A hint about the recording, for example a recording that was too short. */
+        /** A fault of the recording or of the playback, for example a recording that was too short. */
         val note: String? = null,
     ) : Screen
 
@@ -106,6 +108,21 @@ fun resultView(round: Screen.Round): ResultView {
     }
 }
 
+/** The match mark of one service in an attempt row of the statistics screen. [match] null: the service failed. */
+data class RowMark(val service: String, val match: Boolean?)
+
+/**
+ * The only path from an attempt to the marks in its row on the statistics screen.
+ * An attempt without a score gives no marks, also when the server has the results: the
+ * list has the attempt of the round in progress too, and its results stay hidden before the score.
+ */
+fun rowMarks(a: Attempt): List<RowMark> {
+    if (a.score == null) return emptyList()
+    return listOf("ElevenLabs" to a.elevenlabs, "Paxa" to a.paxa)
+        .filter { (_, h) -> h.match != null || h.error != null }
+        .map { (service, h) -> RowMark(service, h.match) }
+}
+
 /** Null for a service without text, match mark and error: that service was switched off for the attempt. */
 private fun heardLine(service: String, h: Heard): HeardLine? =
     if (h.text == null && h.match == null && h.error == null) null else HeardLine(service, h.text, h.match, h.error)
@@ -122,6 +139,8 @@ interface PracticeActions {
     val update: StateFlow<Updater.Available?>
     val updateProgress: StateFlow<Float?>
     val email: String
+    /** True while an attempt of an earlier round has a score and its save or its score write failed. */
+    val earlierFailed: StateFlow<Boolean>
 
     fun signIn(email: String, password: String, onError: (String) -> Unit)
     fun signOut()
@@ -133,11 +152,18 @@ interface PracticeActions {
     fun play(mode: Mode)
     fun recordStart()
     fun recordStop()
+    /** The first score of a round, or, after [changeScore], the new score. */
     fun score(value: Int)
+    /** Shows the five score buttons in place of the tapped score of the round. */
+    fun changeScore()
     /** Runs the failed step again: the item list, the item, or the save and `process` calls. */
     fun retry()
     fun again()
     fun next()
+    /** Runs the failed calls of the attempts of earlier rounds again. */
+    fun retryEarlier()
+    /** Deletes the attempts of earlier rounds whose calls failed: on the server and the local files. */
+    fun discardEarlier()
 
     fun openStats()
     fun closeStats()
@@ -145,6 +171,8 @@ interface PracticeActions {
     fun closeItem()
     fun playAttempt(attempt: Attempt)
     fun deleteAttempt(attempt: Attempt)
+    /** Writes [value] as the score of an attempt of the statistics screen. */
+    fun setAttemptScore(attempt: Attempt, value: Int)
 
     fun installUpdate()
 }

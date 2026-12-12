@@ -7,6 +7,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,11 +16,14 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -86,13 +90,53 @@ internal fun MatchMark(match: Boolean?, failed: Boolean) {
     }
 }
 
-/** The part of the practice screen below the item after the score. [view] comes from [resultView]. */
+/**
+ * Five buttons of the same width, 1 to 5. With [current], the button of that score is
+ * filled and the other buttons have an outline only.
+ */
 @Composable
-internal fun ResultCard(view: ResultView, score: Int?, onRetry: () -> Unit) {
+internal fun ScoreButtons(enabled: Boolean, current: Int?, onScore: (Int) -> Unit, height: Int = 64) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (n in 1..5) {
+            val modifier = Modifier.weight(1f).height(height.dp)
+                .semantics { contentDescription = if (n == current) "Score $n, the score now" else "Score $n" }
+            val shape = RoundedCornerShape(12.dp)
+            val padding = PaddingValues(0.dp)
+            val label: @Composable () -> Unit = { Text("$n", fontSize = 24.sp, fontWeight = FontWeight.Bold) }
+            if (current == null || n == current) {
+                Button(onClick = { onScore(n) }, modifier, enabled = enabled, shape = shape, contentPadding = padding) { label() }
+            } else {
+                OutlinedButton(onClick = { onScore(n) }, modifier, enabled = enabled, shape = shape, contentPadding = padding) { label() }
+            }
+        }
+    }
+}
+
+/**
+ * The part of the practice screen below the item after the score. [view] comes from [resultView].
+ * A tap on the score line calls [onChangeScore]; with [changeScore], the five score buttons
+ * are drawn in place of the line. The transcriptions stay: the attempt has a score already.
+ */
+@Composable
+internal fun ResultCard(
+    view: ResultView, score: Int?, changeScore: Boolean,
+    onChangeScore: () -> Unit, onScore: (Int) -> Unit, onRetry: () -> Unit,
+) {
     if (view == ResultView.Hidden) return
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Your score: $score", style = MaterialTheme.typography.titleMedium)
+            if (changeScore) {
+                Text("Tap the new score", style = MaterialTheme.typography.titleMedium)
+                ScoreButtons(enabled = true, current = score, onScore = onScore, height = 56)
+            } else {
+                OutlinedButton(
+                    onClick = onChangeScore, modifier = Modifier.heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 12.dp),
+                ) {
+                    Text("Your score: $score", style = MaterialTheme.typography.titleMedium)
+                    Icon(Icons.Filled.Edit, contentDescription = "Change the score", Modifier.padding(start = 8.dp).size(18.dp))
+                }
+            }
             when (view) {
                 ResultView.Hidden -> {}
                 ResultView.Waiting -> Row(

@@ -23,6 +23,10 @@ class StatsWork(
     private val api: PracticeApi,
     private val scope: CoroutineScope,
     private val player: Player,
+    /** Runs after the server deleted the attempt with this id. */
+    private val onDeleted: (attemptId: String) -> Unit,
+    /** Runs after the server saved this score for the attempt with this id. */
+    private val onScored: (attemptId: String, score: Int) -> Unit,
     private val change: ((Screen.Stats) -> Screen.Stats) -> Unit,
 ) {
     private var listJob: Job? = null
@@ -106,6 +110,7 @@ class StatsWork(
             try {
                 api.deleteAttempt(attempt)
                 changeDetail { d -> d.copy(attempts = d.attempts?.filter { it.id != attempt.id }) }
+                onDeleted(attempt.id)
                 load()
             } catch (e: CancellationException) {
                 throw e
@@ -114,6 +119,28 @@ class StatsWork(
             }
         }
     }
+
+    /** Writes [value] as the score of [attempt] on the server, then loads the numbers of the list again. */
+    fun setScore(attempt: Attempt, value: Int) {
+        if (value !in 1..5 || value == attempt.score) return
+        scope.launch {
+            try {
+                api.setScore(attempt.id, value)
+                changeDetail { d ->
+                    d.copy(attempts = d.attempts?.map { if (it.id == attempt.id) it.copy(score = value) else it }, error = null)
+                }
+                onScored(attempt.id, value)
+                load()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                changeDetail { it.copy(error = errorMessage(e)) }
+            }
+        }
+    }
+
+    /** Shows [message] on the list of attempts: the audio output did not play the clip. */
+    fun playbackFailed(message: String) = changeDetail { it.copy(playingId = null, error = message) }
 
     /** Stops the sound and a clip download. */
     fun stop() {

@@ -7,6 +7,7 @@ import app.thaivocab.core.sync.Login
 import app.thaivocab.core.sync.SupabaseApi
 import app.thaivocab.core.sync.labelFilter
 import app.thaivocab.core.sync.loadLabels
+import app.thaivocab.practice.ui.AttemptApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -15,7 +16,6 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.time.LocalDate
-import java.util.UUID
 
 /** One row of vocab_items, with the parts that the function "practice" prepares. */
 data class Item(
@@ -145,6 +145,20 @@ fun modelFileName(itemId: String, path: String): String {
     return "$itemId-${"%08x".format(path.hashCode())}.${ext.ifEmpty { "bin" }}"
 }
 
+/**
+ * Runs [block] with the access token from [token]. After an answer with the status 401
+ * (the server refused the token), [forget] runs and [block] runs one more time with a new
+ * token from [token]. A second 401, and every other failure, goes to the caller.
+ */
+suspend fun <T> withNewTokenAfter401(token: suspend () -> String, forget: () -> Unit, block: (token: String) -> T): T =
+    try {
+        block(token())
+    } catch (e: HttpException) {
+        if (e.code != 401) throw e
+        forget()
+        block(token())
+    }
+
 /** Number of rows in one request. The REST API returns at most 1000 rows for one request. */
 const val PAGE = 1000
 
@@ -167,7 +181,7 @@ fun scoredAttemptsQuery(offset: Int): String =
  * All calls run on Dispatchers.IO. A failed call throws [ServerError] (answer with an error
  * status), [Login.NotLoggedIn], or IOException (no connection).
  */
-class PracticeApi private constructor(context: Context) {
+class PracticeApi private constructor(context: Context) : AttemptApi {
     private val login = Login.get(context)
     private val prefs = context.getSharedPreferences("practice", Context.MODE_PRIVATE)
     private val cacheDir = context.cacheDir
@@ -254,29 +268,32 @@ class PracticeApi private constructor(context: Context) {
 
     // --- Attempts ---
 
-    /** Uploads the clip and inserts the row of a new attempt. Returns the attempt id. */
-    suspend fun saveAttempt(itemId: String, wav: File): String = call { api, token ->
+    /**
+     * Uploads the clip and writes the row of the attempt [id]. The caller makes [id] once
+     * for each recording. A second call with the same [id] (after a failed call) replaces
+     * the clip at the same path and writes the same row: `uploadFile` sends "x-upsert", and
+     * the row is an upsert. So a failed call leaves no clip under another path.
+     */
+    override suspend fun saveAttempt(id: String, itemId: String, wav: File): Unit = call { api, token ->
         val userId = login.config.state.value.userId ?: throw Login.NotLoggedIn()
-        val id = UUID.randomUUID().toString()
         val path = attemptPath(userId, id)
         api.uploadFile(token, BUCKET, path, wav, "audio/wav")
         // user_id has a database default (the caller's id).
         api.upsert(token, "practice_attempts", JSONObject().put("id", id).put("item_id", itemId).put("audio_path", path))
-        id
     }
 
     /**
      * Asks the server to transcribe and compare an attempt; returns the row with the results.
      * The service in [serviceOff] is left out. Can take more than a minute.
      */
-    suspend fun process(attemptId: String): Attempt = call { api, token ->
+    override suspend fun process(attemptId: String): Attempt = call { api, token ->
         val body = JSONObject().put("action", "attempt").put("attempt_id", attemptId)
         serviceOff?.let { body.put("skip", it) }
         attemptFromJson(api.function(token, "practice", body))
     }
 
     /** Saves the user's score (1 to 5) of an attempt. */
-    suspend fun setScore(attemptId: String, score: Int) {
+    override suspend fun setScore(attemptId: String, score: Int) {
         require(score in 1..5) { "score must be 1 to 5" }
         // An update (HTTP PATCH), not an upsert: an upsert of {id, self_score} is an INSERT
         // first, and that INSERT fails the NOT NULL rule of item_id before the merge.
@@ -320,7 +337,7 @@ class PracticeApi private constructor(context: Context) {
     }
 
     /** Deletes an attempt that [saveAttempt] made, by its id: the clip and the row. */
-    suspend fun deleteAttempt(attemptId: String) {
+    override suspend fun deleteAttempt(attemptId: String) {
         val userId = login.config.state.value.userId ?: throw Login.NotLoggedIn()
         deleteAttempt(Attempt(attemptId, "", "", null, attemptPath(userId, attemptId), NO_RESULT, NO_RESULT, null, null))
     }
@@ -359,12 +376,12 @@ class PracticeApi private constructor(context: Context) {
 
     /**
      * Runs [block] on Dispatchers.IO with the API client and a valid access token.
+     * After the status 401, [block] runs one more time with a new access token.
      * An answer with an error status becomes a [ServerError] with the server's message.
      */
     private suspend fun <T> call(block: (api: SupabaseApi, token: String) -> T): T = withContext(Dispatchers.IO) {
-        val token = login.token()
         try {
-            block(login.api, token)
+            withNewTokenAfter401(login::token, login::forget) { token -> block(login.api, token) }
         } catch (e: HttpException) {
             if (e.code == 401) login.forget() // the next call gets a new access token
             throw ServerError(e.code, errorText(e.code, e.body))

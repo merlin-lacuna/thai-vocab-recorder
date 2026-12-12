@@ -1,5 +1,7 @@
 package app.thaivocab.practice
 
+import app.thaivocab.core.sync.HttpException
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -158,6 +160,32 @@ class PracticeApiTest {
                 "&order=created_at.desc,id&limit=1000&offset=2000",
             scoredAttemptsQuery(2000),
         )
+    }
+
+    @Test fun `after a 401 the call runs one more time with a new token`() = runBlocking {
+        val tokens = ArrayDeque(listOf("old", "new"))
+        var forgotten = 0
+        val used = mutableListOf<String>()
+        val answer = withNewTokenAfter401({ tokens.removeFirst() }, { forgotten++ }) { token ->
+            used += token
+            if (token == "old") throw HttpException(401, "{}")
+            "rows"
+        }
+        assertEquals("rows", answer)
+        assertEquals(listOf("old", "new"), used)
+        assertEquals(1, forgotten)
+    }
+
+    @Test fun `a second 401 and other error codes go to the caller without another call`() = runBlocking {
+        var calls = 0
+        val twice = runCatching { withNewTokenAfter401({ "t" }, {}) { calls++; throw HttpException(401, "{}") } }
+        assertEquals(401, (twice.exceptionOrNull() as HttpException).code)
+        assertEquals(2, calls)
+
+        calls = 0
+        val other = runCatching { withNewTokenAfter401({ "t" }, {}) { calls++; throw HttpException(500, "{}") } }
+        assertEquals(500, (other.exceptionOrNull() as HttpException).code)
+        assertEquals(1, calls)
     }
 
     @Test fun `attemptFromJson reads a row with the columns of the summary only`() {

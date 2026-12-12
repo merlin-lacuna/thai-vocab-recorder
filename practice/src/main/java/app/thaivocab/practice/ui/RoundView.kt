@@ -21,7 +21,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -32,7 +31,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,7 +50,10 @@ fun RoundView(vm: PracticeActions, r: Screen.Round) {
         ) {
             ItemView(r.item)
             // resultView is the only reader of the server's answer: nothing is drawn before the score.
-            ResultCard(resultView(r), r.score, onRetry = vm::retry)
+            ResultCard(
+                resultView(r), r.score, changeScore = r.changeScore,
+                onChangeScore = vm::changeScore, onScore = vm::score, onRetry = vm::retry,
+            )
         }
         Column(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
@@ -63,9 +64,16 @@ fun RoundView(vm: PracticeActions, r: Screen.Round) {
                 Phase.Listen -> Row(Modifier.fillMaxWidth()) { PlayButton(vm, r, Mode.THAI, minHeight = 56) }
                 Phase.Compare -> {
                     PlaybackButtons(vm, r)
-                    ScoreRow(enabled = !r.recording, onScore = vm::score)
+                    ScoreButtons(enabled = !r.recording, current = null, onScore = vm::score)
+                    Text(
+                        "1 = far from the model · 5 = same as the model",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
+                    )
                 }
                 Phase.Scored -> {
+                    // The record area with the fault line is not drawn in this phase.
+                    r.note?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
                     PlaybackButtons(vm, r)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = vm::again, modifier = Modifier.weight(1f).height(64.dp)) {
@@ -161,25 +169,4 @@ private fun RowScope.PlayButton(vm: PracticeActions, r: Screen.Round, mode: Mode
     val active = enabled && !r.recording
     if (playing) Button(onClick = { vm.play(mode) }, modifier, enabled = active, contentPadding = padding, content = content)
     else OutlinedButton(onClick = { vm.play(mode) }, modifier, enabled = active, contentPadding = padding, content = content)
-}
-
-/** Five buttons of the same width, 1 to 5, and one line that explains the two ends of the scale. */
-@Composable
-private fun ScoreRow(enabled: Boolean, onScore: (Int) -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (n in 1..5) {
-            Button(
-                onClick = { onScore(n) }, enabled = enabled,
-                modifier = Modifier.weight(1f).height(64.dp),
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(0.dp),
-                colors = ButtonDefaults.buttonColors(),
-            ) { Text("$n", fontSize = 24.sp, fontWeight = FontWeight.Bold) }
-        }
-    }
-    Text(
-        "1 = far from the model · 5 = same as the model",
-        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
-    )
 }

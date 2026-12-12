@@ -68,6 +68,25 @@ class ResultViewTest {
         )
     }
 
+    @Test fun `a change of the score keeps the texts on the screen`() {
+        val v = resultView(Screen.Round(item, Phase.Scored, score = 2, changeScore = true, attempt = answered))
+        assertTrue(v is ResultView.Shown)
+    }
+
+    @Test fun `an attempt row without a score has no marks, also with results and errors from the server`() {
+        assertEquals(emptyList<RowMark>(), rowMarks(answered))
+        assertEquals(emptyList<RowMark>(), rowMarks(attempt(Heard(null, null, "HTTP 503"), Heard("ข้าว", true, null))))
+    }
+
+    @Test fun `an attempt row with a score has the marks of both services`() {
+        assertEquals(listOf(RowMark("ElevenLabs", true), RowMark("Paxa", false)), rowMarks(answered.copy(score = 2)))
+    }
+
+    @Test fun `an attempt row with a score shows a failed service and leaves out a service that was switched off`() {
+        val a = attempt(Heard(null, null, "HTTP 503"), off).copy(score = 4)
+        assertEquals(listOf(RowMark("ElevenLabs", null)), rowMarks(a))
+    }
+
     @Test fun `an error after the answer is shown with the texts`() {
         val v = resultView(Screen.Round(item, Phase.Scored, score = 2, attempt = answered, serverError = "HTTP 500")) as ResultView.Shown
         assertEquals("HTTP 500", v.error)

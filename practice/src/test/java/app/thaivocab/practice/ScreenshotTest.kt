@@ -28,7 +28,7 @@ class ScreenshotTest {
     val paparazzi = Paparazzi(deviceConfig = DeviceConfig.PIXEL_5, maxPercentDifference = 0.1)
 
     private class Sample(
-        s: Screen, level: List<Float> = emptyList(), newVersion: Updater.Available? = null,
+        s: Screen, level: List<Float> = emptyList(), newVersion: Updater.Available? = null, earlier: Boolean = false,
     ) : PracticeActions {
         override val screen = MutableStateFlow(s)
         override val labels = MutableStateFlow(listOf(
@@ -40,6 +40,7 @@ class ScreenshotTest {
         override val update = MutableStateFlow(newVersion)
         override val updateProgress = MutableStateFlow<Float?>(null)
         override val email = "me@example.com"
+        override val earlierFailed = MutableStateFlow(earlier)
         override fun signIn(email: String, password: String, onError: (String) -> Unit) {}
         override fun signOut() {}
         override fun setLabels(values: Set<String>) {}
@@ -48,6 +49,10 @@ class ScreenshotTest {
         override fun recordStart() {}
         override fun recordStop() {}
         override fun score(value: Int) {}
+        override fun changeScore() {}
+        override fun retryEarlier() {}
+        override fun discardEarlier() {}
+        override fun setAttemptScore(attempt: Attempt, value: Int) {}
         override fun retry() {}
         override fun again() {}
         override fun next() {}
@@ -81,11 +86,14 @@ class ScreenshotTest {
     )
     private val oneFailed = attempt(same, Heard(null, null, "Paxa did not answer (HTTP 503)."))
 
-    private fun shot(s: Screen, dark: Boolean = false, level: List<Float> = emptyList(), newVersion: Updater.Available? = null) =
+    private fun shot(
+        s: Screen, dark: Boolean = false, level: List<Float> = emptyList(), newVersion: Updater.Available? = null,
+        earlier: Boolean = false,
+    ) =
         paparazzi.snapshot {
             MaterialTheme(
                 colorScheme = if (dark) darkColorScheme(primary = Color(0xFF8AB4F8)) else lightColorScheme(primary = Color(0xFF13315C)),
-            ) { PracticeScreen(Sample(s, level, newVersion)) }
+            ) { PracticeScreen(Sample(s, level, newVersion, earlier)) }
         }
 
     private fun scored(result: Attempt?, error: String? = null, score: Int = 4, item: Item = phrase) =
@@ -107,6 +115,12 @@ class ScreenshotTest {
     @Test fun scoredMismatch() = shot(scored(oneMismatch, score = 3))
     @Test fun scoredMismatchDark() = shot(scored(oneMismatch, score = 3), dark = true)
     @Test fun scoredOneFailed() = shot(scored(oneFailed))
+    // After a tap on "Your score: 3": the five buttons in place of the line; the transcriptions stay.
+    @Test fun scoredChangeScore() = shot(scored(oneMismatch, score = 3).copy(changeScore = true))
+    @Test fun scoredPlaybackFailed() = shot(scored(twoMatches).copy(note = "Playback failed."))
+    // The attempt of the round before has a score, and its save failed.
+    @Test fun listenEarlierFailed() = shot(Screen.Round(word, Phase.Listen), earlier = true)
+    @Test fun loadingEarlierFailed() = shot(Screen.Loading("Preparing the item… The first time can take a minute."), earlier = true)
     @Test fun scoredWaiting() = shot(scored(null))
     @Test fun scoredSaveFailed() = shot(scored(null, error = "No connection to the server.", item = word))
     @Test fun empty() = shot(Screen.Empty("No items for the selected labels. Select other labels."))
@@ -127,6 +141,8 @@ class ScreenshotTest {
     @Test fun statsAttempts() = shot(Screen.Stats(rows, 82, 74, detail = Detail(
         rows[0],
         listOf(
+            // No score: the two match marks of this attempt must not be visible.
+            attempt(same, Heard("ผมอยากไปกินเขาที่ร้านนี้", false, null), id = "a5", date = "2026-12-12T09:30:00+00:00"),
             attempt(same, same, id = "a4", date = "2026-12-12T08:05:00+00:00", score = 4),
             attempt(same, Heard("ผมอยากไปกินเขาที่ร้านนี้", false, null), id = "a3", date = "2026-12-11T19:40:00+00:00", score = 2),
             attempt(same, Heard(null, null, "HTTP 503"), id = "a2", date = "2026-12-03T07:15:00+00:00", score = 3),

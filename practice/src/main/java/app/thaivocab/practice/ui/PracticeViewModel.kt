@@ -29,11 +29,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
 class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActions {
     private val api = PracticeApi.get(app)
-    private val player = Player()
+    private val player = Player(onError = ::onPlaybackError)
     private val recorder = WavRecorder()
     private val updater = Updater(app)
 
@@ -52,6 +53,8 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
     private val _updateProgress = MutableStateFlow<Float?>(null)
     override val updateProgress: StateFlow<Float?> = _updateProgress.asStateFlow()
     override val email: String get() = api.email
+    private val _earlierFailed = MutableStateFlow(false)
+    override val earlierFailed: StateFlow<Boolean> = _earlierFailed.asStateFlow()
 
     /** Ids of the items of the label filter, and the statistics for [pickNext]. */
     private var ids: List<String> = emptyList()
@@ -69,9 +72,17 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
     private var recordingFile: File? = null
     private var recordingNumber = 0
 
+    /**
+     * The works of earlier rounds that have a score and whose calls have not all ended.
+     * A work leaves the list when its attempt and its score are on the server, or when it
+     * was discarded and nothing of it is left.
+     */
+    private val earlier = mutableListOf<AttemptWork>()
+    private var signOutJob: Job? = null
+
     /** The practice screen under the statistics screen. Changes of the round go here while the statistics screen is open. */
     private var behindStats: Screen? = null
-    private val statsWork = StatsWork(api, viewModelScope, player) { f ->
+    private val statsWork = StatsWork(api, viewModelScope, player, ::onAttemptDeleted, ::onAttemptScored) { f ->
         (_screen.value as? Screen.Stats)?.let { _screen.value = f(it) }
     }
 
@@ -95,17 +106,49 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
         }
     }
 
+    /**
+     * The calls of the round and of earlier rounds need the access token. So the token is
+     * removed after these calls have ended (for a round without a score: the delete of its
+     * attempt), or after [SIGN_OUT_WAIT_MS] at the latest.
+     */
     override fun signOut() {
+        if (signOutJob?.isActive == true) return
+        val works = earlier + listOfNotNull(work)
         leaveRound()
+        earlier.clear()
+        _earlierFailed.value = false
         loadJob?.cancel()
         statsWork.close()
         behindStats = null
-        api.signOut()
-        _screen.value = Screen.Login
+        _screen.value = Screen.Loading(LOGGING_OUT)
+        signOutJob = viewModelScope.launch {
+            withTimeoutOrNull(SIGN_OUT_WAIT_MS) { works.forEach { it.join() } }
+            // The user can start a load during the wait (label filter): it ends here.
+            loadJob?.cancel()
+            leaveRound()
+            earlier.clear()
+            statsWork.close()
+            behindStats = null
+            api.signOut()
+            _screen.value = Screen.Login
+        }
     }
 
     /** Opens the login screen when the saved login is not valid any more. */
     private fun checkLogin() { if (!api.loggedIn && _screen.value != Screen.Login) signOut() }
+
+    /** Ends a recording and stops the sound: the app has left the foreground. */
+    fun leaveForeground() {
+        recordStop()
+        player.stop()
+        updateRound { it.copy(playing = null) }
+        if (_screen.value is Screen.Stats) statsWork.stop()
+    }
+
+    private fun onPlaybackError(message: String) {
+        if (_screen.value is Screen.Stats) statsWork.playbackFailed(message)
+        else updateRound { it.copy(playing = null, note = message) }
+    }
 
     override fun setLabels(values: Set<String>) {
         if (values == _selected.value) return
@@ -176,17 +219,39 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
 
     private fun newRound(item: Item) {
         me = null
-        work = AttemptWork(api, viewModelScope, item.id, ::onWorkChange)
+        work = AttemptWork(api, viewModelScope, item.id, onChange = ::onWorkChange)
         show(Screen.Round(item, Phase.Listen))
     }
 
-    /** Stops the sound and the recorder. A round without a score: its attempt on the server is deleted. */
+    /**
+     * Stops the sound and the recorder. A round without a score: its attempt on the server
+     * is deleted. A round with a score: its calls continue, and the work goes to [earlier],
+     * so a failure is shown on the next screens.
+     */
     private fun leaveRound() {
         cancelRecording()
         player.stop()
-        work?.let { if (it.score == null) it.discard() }
+        work?.let { if (it.score == null) it.discard() else earlier += it }
         work = null
         me = null
+        checkEarlier()
+    }
+
+    /** Removes the works that have ended from [earlier], and sets the line "An earlier attempt was not saved." */
+    private fun checkEarlier() {
+        earlier.removeAll { it.settled }
+        // A failed `process` call alone is not shown: the attempt and its score are on the server.
+        _earlierFailed.value = earlier.any { it.saveError != null }
+    }
+
+    override fun retryEarlier() {
+        earlier.filter { it.saveError != null }.forEach { it.retry() }
+        checkEarlier()
+    }
+
+    override fun discardEarlier() {
+        earlier.filter { it.saveError != null }.forEach { it.discard() }
+        checkEarlier()
     }
 
     override fun retry() {
@@ -202,7 +267,7 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
         val r = round ?: return
         if (r.phase != Phase.Scored) return
         // The server calls of the scored round continue; their answer does not change the new round.
-        player.stop()
+        leaveRound()
         newRound(r.item)
     }
 
@@ -226,7 +291,7 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
         val me = me ?: thai.takeIf { mode == Mode.THAI } ?: return
         if (mode == Mode.WORD_BY_WORD && !r.canWordByWord) return
         val sounds = parts(mode, thai, me, r.item.modelWordTimes, work?.result?.wordTimes)
-        updateRound { it.copy(playing = mode) }
+        updateRound { it.copy(playing = mode, note = null) }
         player.playSequence(sounds) { updateRound { it.copy(playing = null) } }
     }
 
@@ -292,13 +357,30 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
 
     override fun score(value: Int) {
         val r = round ?: return
-        if (r.phase != Phase.Compare || r.recording || value !in 1..5) return
-        updateRound { it.copy(phase = Phase.Scored, score = value) }
-        work?.setScore(value)
+        if (r.recording || value !in 1..5) return
+        when {
+            r.phase == Phase.Compare -> {
+                updateRound { it.copy(phase = Phase.Scored, score = value) }
+                work?.setScore(value)
+            }
+            // A tap on the number that is the score now closes the buttons without a call.
+            r.phase == Phase.Scored && r.changeScore -> {
+                updateRound { it.copy(score = value, changeScore = false) }
+                if (value != r.score) work?.setScore(value)
+            }
+        }
+    }
+
+    override fun changeScore() {
+        updateRound { if (it.phase == Phase.Scored) it.copy(changeScore = true) else it }
     }
 
     private fun onWorkChange(w: AttemptWork) {
-        if (w !== work) return
+        if (w !== work) {
+            checkEarlier()
+            checkLogin()
+            return
+        }
         updateRound {
             it.copy(
                 attempt = w.result, serverError = w.error,
@@ -335,6 +417,32 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
 
     override fun deleteAttempt(attempt: Attempt) = statsWork.delete(attempt)
 
+    override fun setAttemptScore(attempt: Attempt, value: Int) = statsWork.setScore(attempt, value)
+
+    /**
+     * The statistics screen deleted an attempt. When it was the attempt of the round under
+     * the statistics screen, that round starts again at the phase "Listen": no attempt
+     * exists that a score or a transcription can belong to.
+     */
+    private fun onAttemptDeleted(attemptId: String) {
+        val w = work ?: return
+        val r = (behindStats ?: _screen.value) as? Screen.Round ?: return
+        if (w.attemptId != attemptId) return
+        // Deletes the local file. The delete calls on the server find no attempt.
+        w.discard()
+        me = null
+        work = AttemptWork(api, viewModelScope, r.item.id, onChange = ::onWorkChange)
+        updateRound { Screen.Round(it.item, Phase.Listen) }
+    }
+
+    /** The statistics screen wrote a score. For the attempt of the round under it, the round gets this score. */
+    private fun onAttemptScored(attemptId: String, score: Int) {
+        val w = work ?: return
+        if (w.attemptId != attemptId) return
+        w.scoreWritten(score)
+        updateRound { it.copy(phase = Phase.Scored, score = score, changeScore = false) }
+    }
+
     // --- Update ---
 
     override fun installUpdate() {
@@ -365,6 +473,9 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
         const val NO_ITEMS_FOR_LABELS = "No items for the selected labels. Select other labels."
         const val NO_PERMISSION = "The app has no permission for the microphone. Allow the microphone in the Android settings of this app."
         const val NO_MICROPHONE = "The microphone is not available."
+        const val LOGGING_OUT = "Logging out…"
+        /** The longest wait for the last server calls before the access token is removed. */
+        const val SIGN_OUT_WAIT_MS = 5_000L
         const val TOO_SHORT = "The recording was too short. Hold the button while you speak."
         const val MIN_RECORDING_MS = 300L
         /** Number of loudness values that the display keeps: 3 seconds. */
