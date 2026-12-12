@@ -15,4 +15,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "ThaiVocabRecorder"
-include(":app", ":core", ":boox", ":quiz")
+include(":app", ":core", ":boox", ":quiz", ":practice")
