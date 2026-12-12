@@ -32,4 +32,11 @@ class SignPhrasesTest {
         val r = cropRect(SignBox(1f, 1f, 0f, 0f), 100, 100)
         assertEquals(true, r.right > r.left && r.bottom > r.top)
     }
+
+    @Test fun tapChoosesSmallestBox() {
+        val big = SignPhrase("ร้านกาแฟ", "", SignBox(0f, 0f, 1f, 1f))
+        val small = SignPhrase("สด", "", SignBox(0.4f, 0.4f, 0.2f, 0.2f))
+        assertEquals(1, app.thaivocab.recorder.ui.boxAt(listOf(big, small), 0.5f, 0.5f))
+        assertEquals(0, app.thaivocab.recorder.ui.boxAt(listOf(big, small), 0.1f, 0.1f))
+    }
 }
