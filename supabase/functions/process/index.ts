@@ -189,6 +189,10 @@ when it is clearly wrong. The meaning given in the chat is a hint for the intend
     ? `You help an English speaker who learns Thai. They wrote a Thai word or phrase by hand
 during a lesson, and a model read the handwriting. The text can contain a wrong letter where
 two Thai letters look alike in handwriting (for example ด and ค, ถ and ภ, บ and ป).`
+    : source === "phone_sign"
+    ? `You help an English speaker who learns Thai. They took a photo of a printed sign (for
+example a shop sign, a menu or a notice), and a model read the printed text. The spelling is
+almost always correct. Keep the Thai text exactly as it is, unless it is clearly a misreading.`
     : `You help an English speaker who learns Thai. They heard a Thai word or phrase
 and recorded it, often in their own (learner) pronunciation. Speech recognition produced this
 text, which can be misspelled: it often writes the sound instead of the dictionary spelling,
