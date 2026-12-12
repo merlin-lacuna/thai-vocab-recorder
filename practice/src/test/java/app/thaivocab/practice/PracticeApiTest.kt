@@ -129,16 +129,44 @@ class PracticeApiTest {
         assertEquals("u1/practice/a1.wav", attemptPath("u1", "a1"))
     }
 
-    @Test fun `modelFileName keeps the file type of the path`() {
-        assertEquals("i1.mp3", modelFileName("i1", "u1/native/i1-2026.mp3"))
-        assertEquals("i1.wav", modelFileName("i1", "u1/native/i1.WAV"))
-        assertEquals("i1.bin", modelFileName("i1", "u1/native/clip"))
-        assertEquals("i1.bin", modelFileName("i1", "u1/na.tive/clip"))
+    @Test fun `modelFileName has the item id, eight digits from the path, and the file type of the path`() {
+        assertTrue(Regex("i1-[0-9a-f]{8}\\.mp3").matches(modelFileName("i1", "u1/native/i1-2026.mp3")))
+        assertTrue(Regex("i1-[0-9a-f]{8}\\.wav").matches(modelFileName("i1", "u1/native/i1.WAV")))
+        assertTrue(Regex("i1-[0-9a-f]{8}\\.bin").matches(modelFileName("i1", "u1/native/clip")))
+        assertTrue(Regex("i1-[0-9a-f]{8}\\.bin").matches(modelFileName("i1", "u1/na.tive/clip")))
+    }
+
+    @Test fun `modelFileName changes when the storage path changes`() {
+        val first = modelFileName("i1", "u1/native/i1.mp3")
+        assertEquals(first, modelFileName("i1", "u1/native/i1.mp3"))
+        assertTrue(first != modelFileName("i1", "u1/native/i1-2.mp3"))
+        assertTrue(first != modelFileName("i1", "u1/practice-model/i1.mp3"))
     }
 
     @Test fun `itemQuery reads one page of ids from vocab_active with the label filter`() {
         val q = itemQuery(listOf("Boom"), offset = 1000)
-        assertTrue(q.startsWith("select=id&thai=not.is.null&order=id&limit=1000&offset=1000&or="))
-        assertEquals("select=id&thai=not.is.null&order=id&limit=1000&offset=0", itemQuery(emptyList(), offset = 0))
+        assertTrue(q.startsWith("select=id&thai=not.is.null&duplicate_of=is.null&order=id&limit=1000&offset=1000&or="))
+        assertEquals(
+            "select=id&thai=not.is.null&duplicate_of=is.null&order=id&limit=1000&offset=0",
+            itemQuery(emptyList(), offset = 0),
+        )
+    }
+
+    @Test fun `scoredAttemptsQuery reads one page of scored rows with the columns of the summary`() {
+        assertEquals(
+            "select=id,item_id,created_at,self_score,elevenlabs_match,paxa_match&self_score=not.is.null" +
+                "&order=created_at.desc,id&limit=1000&offset=2000",
+            scoredAttemptsQuery(2000),
+        )
+    }
+
+    @Test fun `attemptFromJson reads a row with the columns of the summary only`() {
+        val a = attemptFromJson(JSONObject(
+            """{"id":"a1","item_id":"i1","created_at":"2026-12-12T08:00:00+00:00","self_score":5,"elevenlabs_match":true,"paxa_match":null}""",
+        ))
+        assertEquals(5, a.score)
+        assertEquals(true, a.elevenlabs.match)
+        assertNull(a.paxa.match)
+        assertNull(a.audioPath)
     }
 }

@@ -135,18 +135,31 @@ fun errorText(code: Int, body: String): String {
 /** Path of an attempt clip in the bucket. The server's clean-up removes clips in this folder only. */
 fun attemptPath(userId: String, attemptId: String) = "$userId/practice/$attemptId.wav"
 
-/** File name of the cached model clip: the item id with the file type of [path] ("bin" when the path has none). */
+/**
+ * File name of the cached model clip: the item id, eight hexadecimal digits calculated from
+ * [path], and the file type of [path] ("bin" when the path has none). An item with a new
+ * storage path gets a new file name, so the cached clip of the old path is not used.
+ */
 fun modelFileName(itemId: String, path: String): String {
     val ext = path.substringAfterLast('/').substringAfterLast('.', "").lowercase()
-    return "$itemId.${ext.ifEmpty { "bin" }}"
+    return "$itemId-${"%08x".format(path.hashCode())}.${ext.ifEmpty { "bin" }}"
 }
 
 /** Number of rows in one request. The REST API returns at most 1000 rows for one request. */
 const val PAGE = 1000
 
-/** Query for one page of item ids from the view vocab_active (no deleted rows, quality "ok"). */
+/**
+ * Query for one page of item ids from the view vocab_active (no deleted rows, quality "ok").
+ * Rows that are marked as a copy of another row (duplicate_of) are left out.
+ */
 fun itemQuery(labels: List<String>, offset: Int): String =
-    "select=id&thai=not.is.null&order=id&limit=$PAGE&offset=$offset" + (labelFilter(labels)?.let { "&$it" } ?: "")
+    "select=id&thai=not.is.null&duplicate_of=is.null&order=id&limit=$PAGE&offset=$offset" +
+        (labelFilter(labels)?.let { "&$it" } ?: "")
+
+/** Query for one page of the scored attempts of all items, with the columns that [agreementPercent] needs. */
+fun scoredAttemptsQuery(offset: Int): String =
+    "select=id,item_id,created_at,self_score,elevenlabs_match,paxa_match&self_score=not.is.null" +
+        "&order=created_at.desc,id&limit=$PAGE&offset=$offset"
 
 /**
  * Server client of the practice app: tables and Storage through [SupabaseApi], and the Edge
@@ -167,6 +180,9 @@ class PracticeApi private constructor(context: Context) {
     fun signOut() = login.signOut()
 
     val loggedIn: Boolean get() = login.config.state.value.connected
+
+    /** The email address of the last login. */
+    val email: String get() = login.config.state.value.email
 
     // --- Settings ---
 
@@ -274,6 +290,14 @@ class PracticeApi private constructor(context: Context) {
         }.map(::attemptFromJson)
     }
 
+    /**
+     * The scored attempts of all items, newest first. Each attempt has the id, the item id,
+     * the date, the score and the two match marks only; all other fields are null.
+     */
+    suspend fun scoredAttempts(): List<Attempt> = call { api, token ->
+        pages { offset -> api.select(token, "practice_attempts", scoredAttemptsQuery(offset)) }.map(::attemptFromJson)
+    }
+
     /** The clip of an attempt as a file in the cache folder. An existing file is used again. */
     suspend fun attemptClip(a: Attempt): File = call { api, token ->
         val path = a.audioPath ?: throw IOException("The clip of this attempt was deleted")
@@ -293,6 +317,12 @@ class PracticeApi private constructor(context: Context) {
         api.delete(token, "practice_attempts", "id=eq.${a.id}")
         attemptFile(a.id).delete()
         Unit
+    }
+
+    /** Deletes an attempt that [saveAttempt] made, by its id: the clip and the row. */
+    suspend fun deleteAttempt(attemptId: String) {
+        val userId = login.config.state.value.userId ?: throw Login.NotLoggedIn()
+        deleteAttempt(Attempt(attemptId, "", "", null, attemptPath(userId, attemptId), NO_RESULT, NO_RESULT, null, null))
     }
 
     /**
@@ -345,6 +375,7 @@ class PracticeApi private constructor(context: Context) {
         const val ELEVENLABS = "elevenlabs"
         const val PAXA = "paxa"
         private const val BUCKET = "vocab-audio"
+        private val NO_RESULT = Heard(null, null, null)
         private const val ATTEMPT_COLUMNS = "id,item_id,created_at,self_score,audio_path,elevenlabs_text,elevenlabs_match," +
             "elevenlabs_error,paxa_text,paxa_match,paxa_error,explanation,word_times"
 
