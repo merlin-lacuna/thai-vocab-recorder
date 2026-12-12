@@ -118,10 +118,15 @@ private fun decodeWithCodec(file: File): FloatArray {
         var inputDone = false
         var outputDone = false
         var idle = 0
+        // Loop passes one after the other, before the end of the input, in which the codec took no input and gave no output.
+        var stalled = 0
         while (!outputDone) {
+            // Each pass without input and output waits 20 ms in the two dequeue calls: 500 passes are 10 seconds.
+            if (!inputDone && ++stalled > 500) throw IOException("The decoder accepted no input and returned no sound for ${file.name}")
             if (!inputDone) {
                 val i = codec.dequeueInputBuffer(10_000)
                 if (i >= 0) {
+                    stalled = 0
                     val n = extractor.readSampleData(codec.getInputBuffer(i)!!, 0)
                     if (n < 0) {
                         codec.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
@@ -143,6 +148,7 @@ private fun decodeWithCodec(file: File): FloatArray {
                 }
                 o >= 0 -> {
                     idle = 0
+                    stalled = 0
                     if (info.size > 0) {
                         val b = codec.getOutputBuffer(o)!!.order(ByteOrder.nativeOrder())
                         b.position(info.offset).limit(info.offset + info.size)

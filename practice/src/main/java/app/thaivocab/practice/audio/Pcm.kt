@@ -1,8 +1,12 @@
 package app.thaivocab.practice.audio
 
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 
 // Pure functions on PCM clips: mono FloatArray, range -1..1. The practice screen uses 16 000 Hz.
 
@@ -24,10 +28,41 @@ fun slice(clip: FloatArray, rate: Int, start: Double, end: Double): FloatArray {
     return clip.copyOfRange(from, to)
 }
 
-/** Linear resampling; enough for speech playback. */
+/** The samples as 16-bit numbers. Values outside -1..1 are moved to the limits. */
+fun toPcm16(clip: FloatArray): ShortArray =
+    ShortArray(clip.size) { i -> (clip[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort() }
+
+/** Number of zero points of the low-pass curve on each side of its centre, in [resample]. */
+private const val LOW_PASS_ZEROS = 12
+
+/**
+ * Changes the sample rate from [from] to [to] Hz.
+ * To a higher rate: linear interpolation; enough for speech playback.
+ * To a lower rate: each output sample is a weighted mean of the source samples around its
+ * position (a sinc curve with a Hann window). This low-pass removes the frequencies above
+ * half of [to]. Without it, these frequencies come back as wrong lower frequencies.
+ */
 fun resample(clip: FloatArray, from: Int, to: Int): FloatArray {
     if (from == to || clip.isEmpty()) return clip
     val n = (clip.size.toLong() * to / from).toInt()
+    if (to < from) {
+        val ratio = to.toDouble() / from          // below 1
+        val half = LOW_PASS_ZEROS / ratio         // half width of the curve, in source samples
+        return FloatArray(n) { i ->
+            val pos = i.toDouble() * from / to
+            var sum = 0.0
+            var weights = 0.0
+            for (k in max(0, ceil(pos - half).toInt())..min(clip.size - 1, (pos + half).toInt())) {
+                val x = (k - pos) * ratio
+                val sinc = if (abs(x) < 1e-9) 1.0 else sin(PI * x) / (PI * x)
+                val w = sinc * (0.5 + 0.5 * cos(PI * (k - pos) / half))
+                sum += clip[k] * w
+                weights += w
+            }
+            // The division keeps a constant signal at its value, also at the two ends of the clip.
+            (sum / weights).toFloat()
+        }
+    }
     return FloatArray(n) { i ->
         val pos = i.toDouble() * from / to
         val k = min(pos.toInt(), clip.size - 1)

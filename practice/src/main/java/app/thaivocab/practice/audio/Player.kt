@@ -10,8 +10,10 @@ import android.os.Looper
 /**
  * Plays PCM clips (mono, 16 kHz, range -1..1). One sound at a time: a new call stops the
  * current sound. Call all functions on the main thread; `onDone` runs on the main thread.
+ * [onError] runs on the main thread with [FAILED] when the audio output cannot be made or
+ * started for a clip; the `onDone` of that clip runs too, as after its last sample.
  */
-class Player {
+class Player(private val onError: (String) -> Unit = {}) {
     private val main = Handler(Looper.getMainLooper())
     private var track: AudioTrack? = null
 
@@ -73,6 +75,8 @@ class Player {
                 onDone()
             }
         }
+        // A float sample has 4 bytes. A long clip is played as 16-bit samples: half the memory.
+        val pcm16 = if (clip.size > LONG_CLIP_SECONDS * RATE) toPcm16(clip) else null
         try {
             val t = AudioTrack.Builder()
                 .setAudioAttributes(
@@ -83,16 +87,19 @@ class Player {
                 )
                 .setAudioFormat(
                     AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                        .setEncoding(if (pcm16 != null) AudioFormat.ENCODING_PCM_16BIT else AudioFormat.ENCODING_PCM_FLOAT)
                         .setSampleRate(RATE)
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .build()
                 )
                 .setTransferMode(AudioTrack.MODE_STATIC)
-                .setBufferSizeInBytes(clip.size * Float.SIZE_BYTES)
+                .setBufferSizeInBytes(clip.size * (if (pcm16 != null) Short.SIZE_BYTES else Float.SIZE_BYTES))
                 .build()
             track = t
-            t.write(clip, 0, clip.size, AudioTrack.WRITE_BLOCKING)
+            val written = if (pcm16 != null) t.write(pcm16, 0, pcm16.size, AudioTrack.WRITE_BLOCKING)
+            else t.write(clip, 0, clip.size, AudioTrack.WRITE_BLOCKING)
+            // A negative number is an error code of AudioTrack.
+            if (written < 0) throw IllegalStateException("AudioTrack.write returned $written")
             t.playbackParams = PlaybackParams().setSpeed(speed).setPitch(1f)
             t.setNotificationMarkerPosition(clip.size)
             t.setPlaybackPositionUpdateListener(object : AudioTrack.OnPlaybackPositionUpdateListener {
@@ -117,8 +124,17 @@ class Player {
             main.postDelayed(check, expectedMs + 100)
         } catch (e: RuntimeException) {
             // The audio output refused the clip or the speed (IllegalArgumentException,
-            // IllegalStateException, UnsupportedOperationException): continue as after the last sample.
+            // IllegalStateException, UnsupportedOperationException): report it, then continue
+            // as after the last sample.
+            main.post { if (gen == generation) onError(FAILED) }
             main.post(finish)
         }
+    }
+
+    companion object {
+        /** The text for [onError]. */
+        const val FAILED = "Playback failed."
+        /** Clips longer than this are played as 16-bit samples. */
+        const val LONG_CLIP_SECONDS = 30
     }
 }
