@@ -2,4 +2,6 @@
 <paths>
     <!-- Downloaded app updates, shared with Android's installer. -->
     <cache-path name="updates" path="updates/" />
+    <!-- Photos of signs from the camera, before the app reads them. -->
+    <cache-path name="photos" path="photos/" />
 </paths>
