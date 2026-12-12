@@ -32,6 +32,7 @@ database later.
 | Shared code | `core/` | Local store, Supabase client, sync job, updater and the windows that both apps use. A change here affects both apps. |
 | Server function | `supabase/functions/practice/` | Edge Function for the practice app: prepares an item and processes an attempt. |
 | Server function | `supabase/functions/process/` | Edge Function with the steps `transcribe` (speech), `read` (handwriting) and `enrich` (meaning). |
+| Server function | `supabase/functions/read-sign/` | Edge Function for Photo mode: reads the Thai phrases on a photo of a sign. |
 | Database schema | `supabase/migrations/` | Tables, security rules and audio storage for Supabase (hosted PostgreSQL). One SQL file per change, applied in name order. |
 | Build | `.github/workflows/build.yml` | GitHub Actions builds the app that a push changed (both apps for a change in `core/`). |
 
@@ -111,6 +112,18 @@ The app stores only a login token; the password is not saved.
   `native_audio_source` = `human:Kru Boom`, `human:Kru Ae` or `human:native speaker`), and
   the play buttons play native clips where they exist. A blue speaker icon marks words
   that have a native clip. The switch turns off after 4 hours without a recording.
+* **Photo mode:** the **Voice / Photo** switch above the context labels changes the
+  record button into a camera button, with a gallery button next to it. The app sends the
+  photo of a sign (at most 1600 pixels on the long side) to the Edge Function `read-sign`
+  (`supabase/functions/read-sign/`). Claude (`READ_MODEL`, default `claude-opus-5-5`)
+  returns the Thai phrases on the sign with a box for each phrase. The Sign screen shows
+  the boxes on the photo and a list of the phrases. Tap a box or a list row to select a
+  phrase, then tap **Save**. The app saves one word per phrase, with `source = 'phone_sign'`,
+  the current context label and a cut-out of the sign. The list shows the cut-out on the
+  left of the word; the edit window has **Remove picture**. The `enrich` step then adds
+  romanization and meaning, and keeps the printed spelling. The server waits at most 75
+  seconds for Claude; the phone waits at most 90 seconds. The switch is disabled while you
+  record a clip. The server does not keep the photo.
 * **Edit a word** (tap it): Thai text, notes, context, **Remove my recording**,
   **Remove native clip**, **Delete** (the whole word). The audio file stays in storage;
   only the link from the word is removed.
@@ -277,7 +290,7 @@ to the hand-written specification (171.0 – 171.11).
 | `id` | 11 | input app | UUID, created on the phone |
 | `captured_at` | 1 | input app | date and time (UTC) |
 | `context`, `teacher` | 0 | recorder | `field` (default), `wondering`, `lingping_club`, or `lesson` with teacher `Boom` / `Ae` |
-| `source` | 140 | each input app | `field_recorder` (phone), `boox_handwriting` (tablet), `chat_mcp` (chat apps), later `lesson_recorder`, `pickup_thai`, … |
+| `source` | 140 | each input app | `field_recorder` (phone), `phone_sign` (phone, Photo mode), `boox_handwriting` (tablet), `chat_mcp` (chat apps), later `lesson_recorder`, `pickup_thai`, … |
 | `thai`, `thai_alternatives` | 2 | recorder | Thai script from speech recognition, or typed |
 | `audio_path` | 7 | recorder | original recording in the Storage bucket `vocab-audio` (always kept) |
 | `image_path`, `english_image_path` | – | tablet | handwriting images of the upper and the lower zone, in the Storage bucket `vocab-handwriting` |
