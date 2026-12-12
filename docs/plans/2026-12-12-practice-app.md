@@ -293,7 +293,7 @@ const PARTICLES = ["ครับ", "คับ", "ค่ะ", "คะ", "ค้�
 
 /** Removes spaces, punctuation and Latin letters; keeps Thai letters, marks and digits. */
 export function normalize(text: string): string {
-  return text.normalize("NFC").replace(/[^\u0E00-\u0E7F0-9]/g, "").replace(/[ๆฯ]/g, (m) => m);
+  return text.normalize("NFC").replace(/[^\u0E00-\u0E7F0-9]/g, "");
 }
 
 function withoutParticle(text: string): string {
