@@ -2,12 +2,8 @@ package app.thaivocab.quiz
 
 import android.content.Context
 import app.thaivocab.core.data.CaptureContext
-import app.thaivocab.core.sync.HttpException
-import app.thaivocab.core.sync.SupabaseApi
-import app.thaivocab.core.sync.SupabaseConfig
+import app.thaivocab.core.sync.Login
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -32,61 +28,21 @@ data class Answer(
 data class LabelOption(val value: String, val name: String)
 
 /**
- * Calls the Edge Function "daily-quiz" and keeps the login. The refresh token is saved in
- * the same settings as in the other apps (SupabaseConfig); the short-lived access token is
- * kept in memory only.
+ * Calls the Edge Function "daily-quiz". The login and the access token are in [Login].
  */
 class QuizApi private constructor(context: Context) {
-    private val config = SupabaseConfig.get(context)
+    private val login = Login.get(context)
+    private val config get() = login.config
     private val prefs = context.applicationContext.getSharedPreferences("quiz", Context.MODE_PRIVATE)
-    private val lock = Mutex()
-    private var accessToken: String? = null
-    private var accessUntil = 0L
 
-    private val api get() = config.state.value.let { SupabaseApi(it.url, it.apiKey) }
+    private val api get() = login.api
 
     /** Returns an error message, or null after a successful login. */
-    suspend fun signIn(email: String, password: String): String? = withContext(Dispatchers.IO) {
-        try {
-            val s = api.signIn(email.trim(), password)
-            lock.withLock { keep(s) }
-            config.save {
-                putString("email", email.trim())
-                putString("user_id", s.userId)
-                putString("refresh_token", s.refreshToken)
-                remove("last_error")
-            }
-            null
-        } catch (e: HttpException) {
-            if (e.code == 400) "Wrong email or password." else e.message
-        } catch (e: java.io.IOException) {
-            "No internet connection."
-        }
-    }
+    suspend fun signIn(email: String, password: String): String? = login.signIn(email, password)
 
-    fun signOut() {
-        accessToken = null
-        config.save { remove("refresh_token"); remove("user_id") }
-    }
+    fun signOut() = login.signOut()
 
-    private fun keep(s: SupabaseApi.Session) {
-        accessToken = s.accessToken
-        accessUntil = System.currentTimeMillis() + 45 * 60_000 // tokens last 60 minutes
-        config.save { putString("refresh_token", s.refreshToken) }
-    }
-
-    private suspend fun token(): String = lock.withLock {
-        accessToken?.takeIf { System.currentTimeMillis() < accessUntil }?.let { return it }
-        val refresh = config.state.value.refreshToken ?: throw NotLoggedIn()
-        val s = try {
-            api.refresh(refresh)
-        } catch (e: HttpException) {
-            if (e.code in 400..401) { signOut(); throw NotLoggedIn() }
-            throw e
-        }
-        keep(s)
-        s.accessToken
-    }
+    private suspend fun token(): String = login.token()
 
     /** Built-in labels plus the user's own visible labels from the table capture_contexts. */
     suspend fun labels(): List<LabelOption> = withContext(Dispatchers.IO) {
@@ -160,7 +116,7 @@ class QuizApi private constructor(context: Context) {
             }
             val code = conn.responseCode
             val text = ((if (code in 200..299) conn.inputStream else conn.errorStream)?.use { String(it.readBytes()) }) ?: ""
-            if (code == 401 && auth) { accessToken = null }
+            if (code == 401 && auth) { login.forget() }
             if (code !in 200..299) {
                 val msg = runCatching { JSONObject(text).getString("error") }.getOrDefault("HTTP $code")
                 throw ServerError(code, msg)
@@ -173,7 +129,6 @@ class QuizApi private constructor(context: Context) {
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
-    class NotLoggedIn : Exception("Please log in again.")
     class ServerError(val code: Int, message: String) : Exception(message)
 
     companion object {
