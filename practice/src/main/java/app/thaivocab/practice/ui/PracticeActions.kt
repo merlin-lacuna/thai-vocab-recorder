@@ -1,0 +1,150 @@
+package app.thaivocab.practice.ui
+
+import app.thaivocab.core.sync.LabelOption
+import app.thaivocab.core.update.Updater
+import app.thaivocab.practice.Attempt
+import app.thaivocab.practice.Heard
+import app.thaivocab.practice.Item
+import app.thaivocab.practice.StatRow
+import app.thaivocab.practice.audio.Mode
+import kotlinx.coroutines.flow.StateFlow
+
+/** The steps of one practice round. */
+enum class Phase {
+    /** The item is shown. The user can play the model recording and record. */
+    Listen,
+    /** A recording exists. The user compares the recordings and can record again. No score yet. */
+    Compare,
+    /** The user tapped a score. The transcriptions are shown when the server has answered. */
+    Scored,
+}
+
+sealed interface Screen {
+    data object Login : Screen
+
+    /** A wait with a line of text: the item list, or the model recording of the next item. */
+    data class Loading(val message: String) : Screen
+
+    /** The label filter gives no item. */
+    data class Empty(val message: String) : Screen
+
+    /** The item list or the next item could not be loaded. [canNext]: an item list exists, so "Next" can pick another item. */
+    data class Failed(val message: String, val canNext: Boolean) : Screen
+
+    data class Round(
+        val item: Item,
+        val phase: Phase,
+        val recording: Boolean = false,
+        /** The playback button that plays now. */
+        val playing: Mode? = null,
+        /** True when "Word by word" can play: see `wordByWordAvailable`. */
+        val canWordByWord: Boolean = false,
+        /** The score that the user tapped; null before the phase [Phase.Scored]. */
+        val score: Int? = null,
+        /** The row from the server after `process`. The screen reads it through [resultView] only. */
+        val attempt: Attempt? = null,
+        /** The message of a failed save, score or `process` call. */
+        val serverError: String? = null,
+        /** A hint about the recording, for example a recording that was too short. */
+        val note: String? = null,
+    ) : Screen
+
+    /**
+     * The statistics screen. [rows] is null while the list loads. [elevenlabsAgree] and
+     * [paxaAgree] are percent values; null = no usable attempt. [detail] is the open item.
+     */
+    data class Stats(
+        val rows: List<StatRow>? = null,
+        val elevenlabsAgree: Int? = null,
+        val paxaAgree: Int? = null,
+        val error: String? = null,
+        val detail: Detail? = null,
+    ) : Screen
+}
+
+/** The attempts of one item on the statistics screen. [attempts] is null while the list loads. */
+data class Detail(
+    val row: StatRow,
+    val attempts: List<Attempt>? = null,
+    /** Id of the attempt whose clip loads or plays now. */
+    val playingId: String? = null,
+    val error: String? = null,
+)
+
+/** One service on the result card: the text with its match mark, or the error text. */
+data class HeardLine(val service: String, val text: String?, val match: Boolean?, val error: String?)
+
+/** What the practice screen shows of the server's answer. */
+sealed interface ResultView {
+    /** No score yet: nothing from the server is shown. */
+    data object Hidden : ResultView
+    /** Scored; the server has not answered yet. */
+    data object Waiting : ResultView
+    /** Scored; the save or the `process` call failed, so no transcription exists. */
+    data class Failed(val message: String) : ResultView
+    /** Scored; the server answered. [error]: a later call failed (for example the save of the score). */
+    data class Shown(val lines: List<HeardLine>, val explanation: String?, val error: String?) : ResultView
+}
+
+/**
+ * The only path from the server's answer to the screen.
+ * Before the user taps a score, the result is [ResultView.Hidden] in every case, also when
+ * [Screen.Round.attempt] already has the transcriptions. The score stays independent of the
+ * two services in this way.
+ */
+fun resultView(round: Screen.Round): ResultView {
+    if (round.phase != Phase.Scored || round.score == null) return ResultView.Hidden
+    val a = round.attempt
+    return when {
+        a != null -> ResultView.Shown(
+            lines = listOfNotNull(heardLine("ElevenLabs", a.elevenlabs), heardLine("Paxa", a.paxa)),
+            explanation = a.explanation?.takeIf { it.isNotBlank() },
+            error = round.serverError,
+        )
+        round.serverError != null -> ResultView.Failed(round.serverError)
+        else -> ResultView.Waiting
+    }
+}
+
+/** Null for a service without text, match mark and error: that service was switched off for the attempt. */
+private fun heardLine(service: String, h: Heard): HeardLine? =
+    if (h.text == null && h.match == null && h.error == null) null else HeardLine(service, h.text, h.match, h.error)
+
+/** What the screens read and call. PracticeViewModel implements it; the screenshot tests use sample data. */
+interface PracticeActions {
+    val screen: StateFlow<Screen>
+    val labels: StateFlow<List<LabelOption>>
+    val selected: StateFlow<Set<String>>
+    /** The service that is switched off: `PracticeApi.ELEVENLABS`, `PracticeApi.PAXA`, or null. */
+    val serviceOff: StateFlow<String?>
+    /** Loudness values (0..1) of the current recording, the newest last. */
+    val levels: StateFlow<List<Float>>
+    val update: StateFlow<Updater.Available?>
+    val updateProgress: StateFlow<Float?>
+    val email: String
+
+    fun signIn(email: String, password: String, onError: (String) -> Unit)
+    fun signOut()
+    /** Saves the label filter and loads the item list again. Empty = all items. */
+    fun setLabels(values: Set<String>)
+    fun setServiceOff(service: String?)
+
+    /** Plays what the button of [mode] plays. A tap on the button that plays now stops the sound. */
+    fun play(mode: Mode)
+    fun recordStart()
+    fun recordStop()
+    fun score(value: Int)
+    /** Runs the failed step again: the item list, the item, or the save and `process` calls. */
+    fun retry()
+    fun again()
+    fun next()
+
+    fun openStats()
+    fun closeStats()
+    fun openItem(row: StatRow)
+    fun closeItem()
+    fun playAttempt(attempt: Attempt)
+    fun deleteAttempt(attempt: Attempt)
+
+    fun installUpdate()
+}

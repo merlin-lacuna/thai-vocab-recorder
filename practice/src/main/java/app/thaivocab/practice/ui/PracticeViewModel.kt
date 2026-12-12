@@ -1,0 +1,373 @@
+package app.thaivocab.practice.ui
+
+import android.Manifest
+import android.app.Application
+import android.content.pm.PackageManager
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import app.thaivocab.core.audio.WavRecorder
+import app.thaivocab.core.sync.LabelOption
+import app.thaivocab.core.update.Updater
+import app.thaivocab.practice.Attempt
+import app.thaivocab.practice.Item
+import app.thaivocab.practice.ItemStats
+import app.thaivocab.practice.PracticeApi
+import app.thaivocab.practice.StatRow
+import app.thaivocab.practice.audio.Clip
+import app.thaivocab.practice.audio.Mode
+import app.thaivocab.practice.audio.Player
+import app.thaivocab.practice.audio.decode
+import app.thaivocab.practice.audio.parts
+import app.thaivocab.practice.audio.wordByWordAvailable
+import app.thaivocab.practice.pickNext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActions {
+    private val api = PracticeApi.get(app)
+    private val player = Player()
+    private val recorder = WavRecorder()
+    private val updater = Updater(app)
+
+    private val _screen = MutableStateFlow<Screen>(if (api.loggedIn) Screen.Loading(LOADING_ITEMS) else Screen.Login)
+    override val screen: StateFlow<Screen> = _screen.asStateFlow()
+    private val _labels = MutableStateFlow<List<LabelOption>>(emptyList())
+    override val labels: StateFlow<List<LabelOption>> = _labels.asStateFlow()
+    private val _selected = MutableStateFlow(api.selectedLabels.toSet())
+    override val selected: StateFlow<Set<String>> = _selected.asStateFlow()
+    private val _serviceOff = MutableStateFlow(api.serviceOff)
+    override val serviceOff: StateFlow<String?> = _serviceOff.asStateFlow()
+    private val _levels = MutableStateFlow<List<Float>>(emptyList())
+    override val levels: StateFlow<List<Float>> = _levels.asStateFlow()
+    private val _update = MutableStateFlow<Updater.Available?>(null)
+    override val update: StateFlow<Updater.Available?> = _update.asStateFlow()
+    private val _updateProgress = MutableStateFlow<Float?>(null)
+    override val updateProgress: StateFlow<Float?> = _updateProgress.asStateFlow()
+    override val email: String get() = api.email
+
+    /** Ids of the items of the label filter, and the statistics for [pickNext]. */
+    private var ids: List<String> = emptyList()
+    private var itemStats: Map<String, ItemStats> = emptyMap()
+    /** The id of the item of the last round; [pickNext] leaves it out. */
+    private var currentId: String? = null
+    private var loadJob: Job? = null
+    /** What "Try again" runs on the screen [Screen.Failed]. */
+    private var retryLoad: () -> Unit = ::loadItems
+
+    // The current round: the two decoded clips, and the server calls for the recordings.
+    private var thai: Clip? = null
+    private var me: Clip? = null
+    private var work: AttemptWork? = null
+    private var recordingFile: File? = null
+    private var recordingNumber = 0
+
+    /** The practice screen under the statistics screen. Changes of the round go here while the statistics screen is open. */
+    private var behindStats: Screen? = null
+    private val statsWork = StatsWork(api, viewModelScope, player) { f ->
+        (_screen.value as? Screen.Stats)?.let { _screen.value = f(it) }
+    }
+
+    init {
+        if (api.loggedIn) onLoggedIn()
+        viewModelScope.launch { _update.value = updater.check() }
+    }
+
+    private fun onLoggedIn() {
+        viewModelScope.launch { api.cleanupOncePerDay() }
+        viewModelScope.launch {
+            try { _labels.value = api.labels() } catch (e: CancellationException) { throw e } catch (_: Exception) { checkLogin() }
+        }
+        loadItems()
+    }
+
+    override fun signIn(email: String, password: String, onError: (String) -> Unit) {
+        viewModelScope.launch {
+            val error = api.signIn(email, password)
+            if (error != null) onError(error) else onLoggedIn()
+        }
+    }
+
+    override fun signOut() {
+        leaveRound()
+        loadJob?.cancel()
+        statsWork.close()
+        behindStats = null
+        api.signOut()
+        _screen.value = Screen.Login
+    }
+
+    /** Opens the login screen when the saved login is not valid any more. */
+    private fun checkLogin() { if (!api.loggedIn && _screen.value != Screen.Login) signOut() }
+
+    override fun setLabels(values: Set<String>) {
+        if (values == _selected.value) return
+        _selected.value = values
+        api.selectedLabels = values.toList()
+        loadItems()
+    }
+
+    override fun setServiceOff(service: String?) {
+        api.serviceOff = service
+        _serviceOff.value = api.serviceOff
+    }
+
+    // --- Item list and the start of a round ---
+
+    /** Sets a screen of the practice part. While the statistics screen is open, the screen is kept for later. */
+    private fun show(s: Screen) { if (_screen.value is Screen.Stats) behindStats = s else _screen.value = s }
+
+    private fun updateRound(f: (Screen.Round) -> Screen.Round) {
+        val s = _screen.value
+        if (s is Screen.Round) _screen.value = f(s) else (behindStats as? Screen.Round)?.let { behindStats = f(it) }
+    }
+
+    private val round: Screen.Round? get() = _screen.value as? Screen.Round
+
+    /** Ends the current round, shows [message], and runs [block]. A failure of [block] opens [Screen.Failed]. */
+    private fun load(message: String, block: suspend () -> Unit) {
+        leaveRound()
+        loadJob?.cancel()
+        show(Screen.Loading(message))
+        loadJob = viewModelScope.launch {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                show(Screen.Failed(errorMessage(e), canNext = ids.size > 1))
+                checkLogin()
+            }
+        }
+    }
+
+    private fun loadItems() {
+        retryLoad = ::loadItems
+        ids = emptyList()
+        load(LOADING_ITEMS) {
+            ids = api.itemIds(_selected.value.toList())
+            itemStats = api.stats()
+            if (ids.isEmpty()) {
+                show(Screen.Empty(if (_selected.value.isEmpty()) NO_ITEMS else NO_ITEMS_FOR_LABELS))
+            } else {
+                showItem(pickNext(ids, itemStats, currentId))
+            }
+        }
+    }
+
+    private fun loadItem(id: String) = load(PREPARING) { showItem(id) }
+
+    /** Asks the server to prepare the item, loads and decodes the model recording, and opens the round. */
+    private suspend fun showItem(id: String) {
+        currentId = id
+        retryLoad = { loadItem(id) }
+        val item = api.prepare(id)
+        val file = api.modelClip(item)
+        thai = withContext(Dispatchers.Default) { Clip(decode(file)) }
+        newRound(item)
+    }
+
+    private fun newRound(item: Item) {
+        me = null
+        work = AttemptWork(api, viewModelScope, item.id, ::onWorkChange)
+        show(Screen.Round(item, Phase.Listen))
+    }
+
+    /** Stops the sound and the recorder. A round without a score: its attempt on the server is deleted. */
+    private fun leaveRound() {
+        cancelRecording()
+        player.stop()
+        work?.let { if (it.score == null) it.discard() }
+        work = null
+        me = null
+    }
+
+    override fun retry() {
+        when (val s = _screen.value) {
+            is Screen.Round -> work?.retry()
+            is Screen.Stats -> if (s.detail != null) statsWork.loadAttempts(s.detail.row.itemId) else statsWork.load()
+            is Screen.Failed, is Screen.Empty -> retryLoad()
+            else -> {}
+        }
+    }
+
+    override fun again() {
+        val r = round ?: return
+        if (r.phase != Phase.Scored) return
+        // The server calls of the scored round continue; their answer does not change the new round.
+        player.stop()
+        newRound(r.item)
+    }
+
+    override fun next() {
+        if (ids.isEmpty()) { loadItems(); return }
+        load(PREPARING) {
+            // New statistics for the choice. Without an answer from the server, the last statistics are used.
+            try { itemStats = api.stats() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            showItem(pickNext(ids, itemStats, currentId))
+        }
+    }
+
+    // --- Playback, recording and score ---
+
+    override fun play(mode: Mode) {
+        val r = round ?: return
+        if (r.recording) return
+        player.stop()
+        if (r.playing == mode) { updateRound { it.copy(playing = null) }; return }
+        val thai = thai ?: return
+        val me = me ?: thai.takeIf { mode == Mode.THAI } ?: return
+        if (mode == Mode.WORD_BY_WORD && !r.canWordByWord) return
+        val sounds = parts(mode, thai, me, r.item.modelWordTimes, work?.result?.wordTimes)
+        updateRound { it.copy(playing = mode) }
+        player.playSequence(sounds) { updateRound { it.copy(playing = null) } }
+    }
+
+    override fun recordStart() {
+        val r = round ?: return
+        if (r.recording || r.phase == Phase.Scored) return
+        if (getApplication<Application>().checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            updateRound { it.copy(note = NO_PERMISSION) }
+            return
+        }
+        player.stop()
+        val file = File(getApplication<Application>().cacheDir, "recordings/attempt-${++recordingNumber}.wav")
+        _levels.value = emptyList()
+        try {
+            // The recorder calls this function on its own thread.
+            recorder.start(file) { level -> _levels.update { (it + level).takeLast(MAX_LEVELS) } }
+        } catch (e: Exception) {
+            recorder.stop()
+            updateRound { it.copy(playing = null, note = NO_MICROPHONE) }
+            return
+        }
+        recordingFile = file
+        updateRound { it.copy(recording = true, playing = null, note = null) }
+    }
+
+    override fun recordStop() {
+        val file = recordingFile ?: return
+        recordingFile = null
+        val ms = recorder.stop()
+        updateRound { it.copy(recording = false) }
+        if (ms < MIN_RECORDING_MS) {
+            file.delete()
+            updateRound { it.copy(note = TOO_SHORT) }
+            return
+        }
+        val w = work ?: return
+        val number = recordingNumber
+        viewModelScope.launch {
+            // Decoded at once, so the playback buttons work before the upload ends.
+            val clip = try {
+                withContext(Dispatchers.Default) { Clip(decode(file)) }
+            } catch (e: Exception) {
+                updateRound { it.copy(note = errorMessage(e)) }
+                return@launch
+            }
+            if (work !== w || number != recordingNumber) { file.delete(); return@launch }
+            me = clip
+            player.stop()
+            updateRound {
+                it.copy(phase = Phase.Compare, playing = null, canWordByWord = false, attempt = null, serverError = null)
+            }
+            w.newRecording(file)
+        }
+    }
+
+    /** Stops the recorder and deletes the file, for a recording that the user did not end with a release. */
+    private fun cancelRecording() {
+        recorder.stop()
+        recordingFile?.delete()
+        recordingFile = null
+        updateRound { it.copy(recording = false) }
+    }
+
+    override fun score(value: Int) {
+        val r = round ?: return
+        if (r.phase != Phase.Compare || r.recording || value !in 1..5) return
+        updateRound { it.copy(phase = Phase.Scored, score = value) }
+        work?.setScore(value)
+    }
+
+    private fun onWorkChange(w: AttemptWork) {
+        if (w !== work) return
+        updateRound {
+            it.copy(
+                attempt = w.result, serverError = w.error,
+                canWordByWord = wordByWordAvailable(it.item.words.size, it.item.modelWordTimes, w.result?.wordTimes),
+            )
+        }
+        checkLogin()
+    }
+
+    // --- Statistics screen ---
+
+    override fun openStats() {
+        if (_screen.value is Screen.Stats || _screen.value is Screen.Login) return
+        cancelRecording()
+        player.stop()
+        updateRound { it.copy(playing = null) }
+        behindStats = _screen.value
+        _screen.value = Screen.Stats()
+        statsWork.load()
+    }
+
+    override fun closeStats() {
+        if (_screen.value !is Screen.Stats) return
+        statsWork.close()
+        _screen.value = behindStats ?: Screen.Loading(LOADING_ITEMS)
+        behindStats = null
+    }
+
+    override fun openItem(row: StatRow) = statsWork.openItem(row)
+    override fun closeItem() = statsWork.closeItem()
+
+    override fun playAttempt(attempt: Attempt) =
+        statsWork.play(attempt, (_screen.value as? Screen.Stats)?.detail?.playingId)
+
+    override fun deleteAttempt(attempt: Attempt) = statsWork.delete(attempt)
+
+    // --- Update ---
+
+    override fun installUpdate() {
+        if (_updateProgress.value != null) return
+        viewModelScope.launch {
+            _updateProgress.value = 0f
+            try {
+                updater.install(updater.download { p -> _updateProgress.value = p })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The banner shows the button again; the user can tap it again.
+            } finally {
+                _updateProgress.value = null
+            }
+        }
+    }
+
+    override fun onCleared() {
+        recorder.stop()
+        player.release()
+    }
+
+    private companion object {
+        const val LOADING_ITEMS = "Loading the items…"
+        const val PREPARING = "Preparing the item… The first time can take a minute."
+        const val NO_ITEMS = "No items with Thai text. Add words in the recorder app."
+        const val NO_ITEMS_FOR_LABELS = "No items for the selected labels. Select other labels."
+        const val NO_PERMISSION = "The app has no permission for the microphone. Allow the microphone in the Android settings of this app."
+        const val NO_MICROPHONE = "The microphone is not available."
+        const val TOO_SHORT = "The recording was too short. Hold the button while you speak."
+        const val MIN_RECORDING_MS = 300L
+        /** Number of loudness values that the display keeps: 3 seconds. */
+        const val MAX_LEVELS = 60
+    }
+}

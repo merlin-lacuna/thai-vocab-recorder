@@ -1,0 +1,185 @@
+package app.thaivocab.practice.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.thaivocab.practice.Item
+import app.thaivocab.practice.audio.Mode
+
+/** One practice round: the item at the top, the result card after the score, the controls at the bottom. */
+@Composable
+fun RoundView(vm: PracticeActions, r: Screen.Round) {
+    val levels by vm.levels.collectAsState()
+    Column(Modifier.fillMaxSize()) {
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            ItemView(r.item)
+            // resultView is the only reader of the server's answer: nothing is drawn before the score.
+            ResultCard(resultView(r), r.score, onRetry = vm::retry)
+        }
+        Column(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            when (r.phase) {
+                Phase.Listen -> Row(Modifier.fillMaxWidth()) { PlayButton(vm, r, Mode.THAI, minHeight = 56) }
+                Phase.Compare -> {
+                    PlaybackButtons(vm, r)
+                    ScoreRow(enabled = !r.recording, onScore = vm::score)
+                }
+                Phase.Scored -> {
+                    PlaybackButtons(vm, r)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = vm::again, modifier = Modifier.weight(1f).height(64.dp)) {
+                            Text("Again", fontSize = 18.sp)
+                        }
+                        Button(onClick = vm::next, modifier = Modifier.weight(1f).height(64.dp)) {
+                            Text("Next", fontSize = 18.sp)
+                        }
+                    }
+                }
+            }
+            if (r.phase != Phase.Scored) {
+                RecordArea(
+                    recording = r.recording, levels = levels, note = r.note,
+                    hint = if (r.phase == Phase.Listen) "Hold the button and speak" else "Hold the button to record again",
+                    large = r.phase == Phase.Listen,
+                    onStart = vm::recordStart, onStop = vm::recordStop,
+                )
+            }
+        }
+    }
+}
+
+/** Thai text, romanization and English; for a phrase, its words in boxes. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ItemView(item: Item) {
+    // A long phrase gets smaller letters. The line height is 1.5 times the letter size, so
+    // the marks above and below the Thai letters are not cut.
+    val size = when {
+        item.thai.length <= 10 -> 44
+        item.thai.length <= 24 -> 34
+        else -> 28
+    }
+    Text(
+        item.thai, fontSize = size.sp, lineHeight = (size * 1.5f).sp, textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+    )
+    if (item.romanization.isNotBlank()) {
+        Text(item.romanization, fontSize = 20.sp, lineHeight = 28.sp, textAlign = TextAlign.Center)
+    }
+    if (item.english.isNotBlank()) {
+        Text(
+            item.english, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    if (item.words.size > 1) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item.words.forEach { word ->
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Text(word, Modifier.padding(horizontal = 10.dp, vertical = 2.dp), fontSize = 20.sp, lineHeight = 32.sp)
+                }
+            }
+        }
+    }
+}
+
+/** The five playback buttons, in two rows. */
+@Composable
+private fun PlaybackButtons(vm: PracticeActions, r: Screen.Round) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        PlayButton(vm, r, Mode.THAI)
+        PlayButton(vm, r, Mode.ME)
+        PlayButton(vm, r, Mode.OVERLAY)
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        PlayButton(vm, r, Mode.THAI_THEN_ME)
+        // Shown without function while the word times of the attempt have not arrived from the server.
+        PlayButton(vm, r, Mode.WORD_BY_WORD, enabled = r.canWordByWord)
+    }
+}
+
+/** One playback button. The button of the sound that plays now is filled and shows the stop sign. */
+@Composable
+private fun RowScope.PlayButton(vm: PracticeActions, r: Screen.Round, mode: Mode, enabled: Boolean = true, minHeight: Int = 52) {
+    val playing = r.playing == mode
+    val modifier = Modifier.weight(1f).heightIn(min = minHeight.dp)
+    val padding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+    val content: @Composable RowScope.() -> Unit = {
+        Icon(
+            if (playing) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+            contentDescription = if (playing) "Stop" else "Play", Modifier.size(20.dp),
+        )
+        Text(mode.label, Modifier.padding(start = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 16.sp)
+    }
+    val active = enabled && !r.recording
+    if (playing) Button(onClick = { vm.play(mode) }, modifier, enabled = active, contentPadding = padding, content = content)
+    else OutlinedButton(onClick = { vm.play(mode) }, modifier, enabled = active, contentPadding = padding, content = content)
+}
+
+/** Five buttons of the same width, 1 to 5, and one line that explains the two ends of the scale. */
+@Composable
+private fun ScoreRow(enabled: Boolean, onScore: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (n in 1..5) {
+            Button(
+                onClick = { onScore(n) }, enabled = enabled,
+                modifier = Modifier.weight(1f).height(64.dp),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(0.dp),
+                colors = ButtonDefaults.buttonColors(),
+            ) { Text("$n", fontSize = 24.sp, fontWeight = FontWeight.Bold) }
+        }
+    }
+    Text(
+        "1 = far from the model · 5 = same as the model",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
+    )
+}
