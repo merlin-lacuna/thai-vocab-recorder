@@ -78,7 +78,13 @@ fun RoundView(vm: PracticeActions, r: Screen.Round) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             when (r.phase) {
-                Phase.Listen -> Row(Modifier.fillMaxWidth()) { PlayButton(vm, r, Mode.THAI, minHeight = 56) }
+                Phase.Listen -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PlayButton(vm, r, Mode.THAI, minHeight = 56)
+                    // Loads another item. The statistics of the skipped item do not change.
+                    OutlinedButton(onClick = vm::next, modifier = Modifier.heightIn(min = 56.dp), enabled = !r.recording) {
+                        Text("Skip", fontSize = 16.sp)
+                    }
+                }
                 Phase.Compare -> {
                     PlaybackButtons(vm, r)
                     ScoreButtons(enabled = !r.recording, current = null, onScore = vm::score)
