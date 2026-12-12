@@ -24,10 +24,19 @@ fun wordByWordAvailable(
 ): Boolean = words > 1 && thaiTimes?.size == words && meTimes?.size == words
 
 /** The speed at which [slice] lasts [WordPair.targetSeconds], limited to 0.5..2. */
-fun speedFor(slice: FloatArray, pair: WordPair): Float {
-    if (pair.targetSeconds <= 0.0) return 1f
-    return (slice.size / RATE.toDouble() / pair.targetSeconds).toFloat().coerceIn(0.5f, 2f)
+fun speedFor(slice: FloatArray, pair: WordPair): Float = speedFor(slice.size, pair.targetSeconds)
+
+/** The speed at which [samples] samples last [targetSeconds], limited to 0.5..2. */
+fun speedFor(samples: Int, targetSeconds: Double): Float {
+    if (targetSeconds <= 0.0) return 1f
+    return (samples / RATE.toDouble() / targetSeconds).toFloat().coerceIn(0.5f, 2f)
 }
+
+/** Silence between the two clips of "Thai, then me", in seconds. */
+const val THEN_GAP = 0.3
+
+/** Silence between two parts of [Player.playSequence], in milliseconds. */
+const val SEQUENCE_GAP_MS = 250L
 
 /**
  * What one button plays: clips with their speed, in order, for [Player.playSequence].
@@ -40,7 +49,7 @@ fun parts(
 ): List<Pair<FloatArray, Float>> = when (mode) {
     Mode.THAI -> listOf(thai.trimmed to 1f)
     Mode.ME -> listOf(me.trimmed to 1f)
-    Mode.THAI_THEN_ME -> listOf(concat(listOf(thai.trimmed, me.trimmed), RATE, 0.3) to 1f)
+    Mode.THAI_THEN_ME -> listOf(concat(listOf(thai.trimmed, me.trimmed), RATE, THEN_GAP) to 1f)
     Mode.OVERLAY -> listOf(mix(thai.trimmed, me.trimmed) to 1f)
     Mode.WORD_BY_WORD ->
         if (thaiTimes == null || meTimes == null) emptyList()
@@ -49,8 +58,12 @@ fun parts(
         }
 }
 
-/** What the "Overlay" button plays: both clips start at the same moment, [me] at [meSpeed]. */
-class OverlayPlan(val thai: FloatArray, val me: FloatArray, val meSpeed: Float)
+/**
+ * What the "Overlay" button plays: both clips start at the same moment, [me] at [meSpeed].
+ * [thaiFrom] and [meFrom] are the numbers of the first sample of [thai] and [me] in the
+ * untrimmed clips ([Clip.full]).
+ */
+class OverlayPlan(val thai: FloatArray, val me: FloatArray, val meSpeed: Float, val thaiFrom: Int, val meFrom: Int)
 
 /** Sound kept before the first word and after the last word of an overlay clip, in seconds. */
 const val OVERLAY_LEAD = 0.05
@@ -68,11 +81,16 @@ fun overlay(
     thai: Clip, me: Clip,
     thaiTimes: List<Pair<Double, Double>>? = null, meTimes: List<Pair<Double, Double>>? = null,
 ): OverlayPlan {
-    if (thaiTimes.isNullOrEmpty() || meTimes.isNullOrEmpty()) return OverlayPlan(thai.trimmed, me.trimmed, 1f)
+    if (thaiTimes.isNullOrEmpty() || meTimes.isNullOrEmpty()) {
+        return OverlayPlan(thai.trimmed, me.trimmed, 1f, thai.full.size - thai.trimmed.size, me.full.size - me.trimmed.size)
+    }
+    fun start(times: List<Pair<Double, Double>>) = times.first().first - OVERLAY_LEAD
     fun cut(clip: Clip, times: List<Pair<Double, Double>>) =
-        slice(clip.full, RATE, times.first().first - OVERLAY_LEAD, times.last().second + OVERLAY_TAIL)
+        slice(clip.full, RATE, start(times), times.last().second + OVERLAY_TAIL)
+    fun from(clip: Clip, times: List<Pair<Double, Double>>) =
+        sliceRange(clip.full.size, RATE, start(times), times.last().second + OVERLAY_TAIL).first
     val thaiSeconds = thaiTimes.last().second - thaiTimes.first().first
     val meSeconds = meTimes.last().second - meTimes.first().first
     val speed = if (thaiSeconds > 0.0 && meSeconds > 0.0) (meSeconds / thaiSeconds).toFloat().coerceIn(0.6f, 1.6f) else 1f
-    return OverlayPlan(cut(thai, thaiTimes), cut(me, meTimes), speed)
+    return OverlayPlan(cut(thai, thaiTimes), cut(me, meTimes), speed, from(thai, thaiTimes), from(me, meTimes))
 }

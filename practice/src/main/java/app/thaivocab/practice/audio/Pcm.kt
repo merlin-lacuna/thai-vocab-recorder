@@ -23,9 +23,14 @@ fun mix(a: FloatArray, b: FloatArray): FloatArray =
 
 /** The part of [clip] from [start] to [end] (seconds). Times outside the clip are moved to its limits. */
 fun slice(clip: FloatArray, rate: Int, start: Double, end: Double): FloatArray {
-    val from = min(clip.size, max(0, (start * rate).toInt()))
-    val to = min(clip.size, max(from, (end * rate).toInt()))
+    val (from, to) = sliceRange(clip.size, rate, start, end)
     return clip.copyOfRange(from, to)
+}
+
+/** The first sample and the sample after the last sample that [slice] takes from a clip of [size] samples. */
+fun sliceRange(size: Int, rate: Int, start: Double, end: Double): Pair<Int, Int> {
+    val from = min(size, max(0, (start * rate).toInt()))
+    return from to min(size, max(from, (end * rate).toInt()))
 }
 
 /** The samples as 16-bit numbers. Values outside -1..1 are moved to the limits. */

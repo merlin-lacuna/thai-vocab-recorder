@@ -3,6 +3,7 @@ package app.thaivocab.practice.ui
 import android.Manifest
 import android.app.Application
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.thaivocab.core.audio.WavRecorder
@@ -18,6 +19,8 @@ import app.thaivocab.practice.audio.Mode
 import app.thaivocab.practice.audio.Player
 import app.thaivocab.practice.audio.decode
 import app.thaivocab.practice.audio.parts
+import app.thaivocab.practice.audio.timeline
+import app.thaivocab.practice.audio.waveDrawing
 import app.thaivocab.practice.audio.overlay
 import app.thaivocab.practice.audio.wordByWordAvailable
 import app.thaivocab.practice.pickNext
@@ -72,6 +75,8 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
     private var work: AttemptWork? = null
     private var recordingFile: File? = null
     private var recordingNumber = 0
+    /** The word times of the recording that the sound wave drawing of the round was made with. */
+    private var waveTimes: List<Pair<Double, Double>>? = null
 
     /**
      * The works of earlier rounds that have a score and whose calls have not all ended.
@@ -222,6 +227,18 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
         me = null
         work = AttemptWork(api, viewModelScope, item.id, onChange = ::onWorkChange)
         show(Screen.Round(item, Phase.Listen))
+        drawWaves()
+    }
+
+    /**
+     * Makes the sound wave drawing of the round from the clips and the word times of this
+     * moment. It runs once for each change of them: a new round, a new recording, and the
+     * arrival of the word times of the recording.
+     */
+    private fun drawWaves() {
+        val thai = thai ?: return
+        waveTimes = work?.result?.wordTimes
+        updateRound { it.copy(waves = waveDrawing(thai, me, it.item.modelWordTimes, waveTimes)) }
     }
 
     /**
@@ -291,13 +308,29 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
         val thai = thai ?: return
         val me = me ?: thai.takeIf { mode == Mode.THAI } ?: return
         if (mode == Mode.WORD_BY_WORD && !r.canWordByWord) return
-        updateRound { it.copy(playing = mode, note = null) }
-        val done = { updateRound { it.copy(playing = null) } }
+        val meTimes = work?.result?.wordTimes
+        // The playhead moves on the axis of the drawing on the screen.
+        val segments = r.waves?.let { timeline(mode, it.axis, r.item.modelWordTimes, meTimes) } ?: emptyList()
+        val playhead = Playhead(segments, SystemClock.elapsedRealtime())
+        updateRound { it.copy(playing = mode, playhead = playhead, note = null) }
+        val done = { updateRound { it.copy(playing = null, playhead = null) } }
         if (mode == Mode.OVERLAY) {
-            val plan = overlay(thai, me, r.item.modelWordTimes, work?.result?.wordTimes)
+            val plan = overlay(thai, me, r.item.modelWordTimes, meTimes)
             player.playTogether(plan.thai, 1f, plan.me, plan.meSpeed) { done() }
         } else {
-            player.playSequence(parts(mode, thai, me, r.item.modelWordTimes, work?.result?.wordTimes)) { done() }
+            player.playSequence(
+                parts(mode, thai, me, r.item.modelWordTimes, meTimes),
+                // A part can start later than calculated (the end of the part before it is
+                // reported late): the playhead is set to the start of the part.
+                onPart = { i ->
+                    segments.firstOrNull { it.part == i }?.let { first ->
+                        updateRound {
+                            if (it.playhead?.segments !== segments) it
+                            else it.copy(playhead = Playhead(segments, SystemClock.elapsedRealtime() - first.startMs))
+                        }
+                    }
+                },
+            ) { done() }
         }
     }
 
@@ -350,6 +383,7 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
                 it.copy(phase = Phase.Compare, playing = null, canWordByWord = false, attempt = null, serverError = null)
             }
             w.newRecording(file)
+            drawWaves()
         }
     }
 
@@ -393,6 +427,7 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
                 canWordByWord = wordByWordAvailable(it.item.words.size, it.item.modelWordTimes, w.result?.wordTimes),
             )
         }
+        if (w.result?.wordTimes != waveTimes) drawWaves()
         checkLogin()
     }
 
@@ -439,6 +474,7 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
         me = null
         work = AttemptWork(api, viewModelScope, r.item.id, onChange = ::onWorkChange)
         updateRound { Screen.Round(it.item, Phase.Listen) }
+        drawWaves()
     }
 
     /** The statistics screen wrote a score. For the attempt of the round under it, the round gets this score. */

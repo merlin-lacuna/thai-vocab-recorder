@@ -7,7 +7,16 @@ import app.thaivocab.practice.Heard
 import app.thaivocab.practice.Item
 import app.thaivocab.practice.StatRow
 import app.thaivocab.practice.audio.Mode
+import app.thaivocab.practice.audio.Segment
+import app.thaivocab.practice.audio.WaveDrawing
 import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * The playhead of the sound wave drawing for the sound that plays now: the movements
+ * ([segments], from `timeline`) and the value of `SystemClock.elapsedRealtime()` at the
+ * start of the sound.
+ */
+data class Playhead(val segments: List<Segment>, val startedAt: Long)
 
 /** The steps of one practice round. */
 enum class Phase {
@@ -37,6 +46,10 @@ sealed interface Screen {
         val recording: Boolean = false,
         /** The playback button that plays now. */
         val playing: Mode? = null,
+        /** The playhead for the sound of [playing]. The screen uses it only while [playing] has a value. */
+        val playhead: Playhead? = null,
+        /** The sound wave drawing: the Thai clip, and the recording of the user when one exists. */
+        val waves: WaveDrawing? = null,
         /** True when "Word by word" can play: see `wordByWordAvailable`. */
         val canWordByWord: Boolean = false,
         /** The score that the user tapped; null before the phase [Phase.Scored]. */

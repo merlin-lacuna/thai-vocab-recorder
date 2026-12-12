@@ -34,14 +34,19 @@ class Player(private val onError: (String) -> Unit = {}) {
 
     /**
      * Plays the parts in order (clip and speed for each part) with [gapMs] of silence
-     * between two parts. [onDone] runs after the last part.
+     * between two parts. [onPart] runs with the number of a part (from 0) at the moment
+     * when that part starts. [onDone] runs after the last part.
      */
-    fun playSequence(parts: List<Pair<FloatArray, Float>>, gapMs: Long = 250, onDone: () -> Unit = {}) {
+    fun playSequence(
+        parts: List<Pair<FloatArray, Float>>, gapMs: Long = SEQUENCE_GAP_MS,
+        onPart: (Int) -> Unit = {}, onDone: () -> Unit = {},
+    ) {
         stop()
         val gen = generation
         fun next(i: Int) {
             if (gen != generation) return
             if (i >= parts.size) { onDone(); return }
+            onPart(i)
             start(parts[i].first, parts[i].second, gen) {
                 if (i + 1 < parts.size) main.postDelayed({ next(i + 1) }, gapMs) else next(i + 1)
             }

@@ -42,19 +42,36 @@ import app.thaivocab.practice.audio.Mode
 @Composable
 fun RoundView(vm: PracticeActions, r: Screen.Round) {
     val levels by vm.levels.collectAsState()
-    Column(Modifier.fillMaxSize()) {
-        Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            ItemView(r.item)
-            // resultView is the only reader of the server's answer: nothing is drawn before the score.
-            ResultCard(
-                resultView(r), r.score, changeScore = r.changeScore,
-                onChangeScore = vm::changeScore, onScore = vm::score, onRetry = vm::retry,
-            )
-        }
+    val waves = r.waves
+    // The playhead of a sound that was stopped stays in the state: it is used only while a sound plays.
+    val playhead = r.playhead.takeIf { r.playing != null }
+    val legend = if (waves?.me != null) WAVE_LEGEND_HEIGHT else 0.dp
+    RoundLayout(
+        waveMax = 96.dp + legend, waveMin = 40.dp + legend, modifier = Modifier.fillMaxSize(),
+        top = {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                ItemView(r.item)
+                // After the score, the result card takes the free space: the waves are a part of the list that scrolls.
+                if (r.phase == Phase.Scored && waves != null) {
+                    WaveView(waves.thai, waves.me, playhead, Modifier.fillMaxWidth().height(72.dp + legend))
+                }
+                // resultView is the only reader of the server's answer: nothing is drawn before the score.
+                ResultCard(
+                    resultView(r), r.score, changeScore = r.changeScore,
+                    onChangeScore = vm::changeScore, onScore = vm::score, onRetry = vm::retry,
+                )
+            }
+        },
+        wave = {
+            if (r.phase != Phase.Scored && waves != null) {
+                WaveView(waves.thai, waves.me, playhead, Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+            }
+        },
+    ) {
         Column(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),

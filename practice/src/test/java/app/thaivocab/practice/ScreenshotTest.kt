@@ -3,14 +3,21 @@ package app.thaivocab.practice
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import app.cash.paparazzi.DeviceConfig
 import app.cash.paparazzi.Paparazzi
 import app.thaivocab.core.sync.LabelOption
 import app.thaivocab.core.update.Updater
+import app.thaivocab.practice.audio.Clip
 import app.thaivocab.practice.audio.Mode
+import app.thaivocab.practice.audio.RATE
+import app.thaivocab.practice.audio.timeline
+import app.thaivocab.practice.audio.waveDrawing
+import app.thaivocab.practice.ui.LocalPlayClock
 import app.thaivocab.practice.ui.Detail
 import app.thaivocab.practice.ui.Phase
+import app.thaivocab.practice.ui.Playhead
 import app.thaivocab.practice.ui.PracticeActions
 import app.thaivocab.practice.ui.PracticeScreen
 import app.thaivocab.practice.ui.Screen
@@ -71,6 +78,52 @@ class ScreenshotTest {
         List(8) { it * 0.3 to it * 0.3 + 0.3 },
     )
     private val word = Item("i2", "ผู้ใหญ่", "phûu-yài", "adult", "word", listOf("ผู้ใหญ่"), "u1/native/i2.mp3", null)
+    private val longPhrase = Item(
+        "i3", "พรุ่งนี้เช้าผมจะไปตลาดกับเพื่อนเพื่อซื้อผลไม้และผักสด",
+        "phrûng-níi cháo phǒm jà bpai dtà-làat gàp phûean phûea súe phǒn-lá-máai láe phàk sòt",
+        "Tomorrow morning I will go to the market with a friend to buy fruit and fresh vegetables",
+        "phrase", listOf("พรุ่งนี้", "เช้า", "ผม", "จะ", "ไป", "ตลาด", "กับ", "เพื่อน", "เพื่อ", "ซื้อ", "ผลไม้", "และ", "ผัก", "สด"),
+        "u1/native/i3.mp3", null,
+    )
+
+    // --- Sample sound: silence, then one burst of a 180 Hz sine for each word ---
+
+    /** A clip with [lead] seconds of silence, then a burst for each value of [loud] (its loudness), one each [step] seconds. */
+    private fun speech(lead: Double, step: Double, loud: List<Double>): Clip {
+        val out = FloatArray(((lead + step * loud.size + 0.2) * RATE).toInt())
+        loud.forEachIndexed { n, a ->
+            val from = ((lead + n * step) * RATE).toInt()
+            val len = (step * 0.85 * RATE).toInt()
+            for (i in 0 until len) {
+                val envelope = Math.pow(Math.sin(Math.PI * i / len), 0.6 + 0.25 * (n % 3))
+                out[from + i] = (a * envelope * Math.sin(2 * Math.PI * 180 * i / RATE)).toFloat()
+            }
+        }
+        return Clip(out)
+    }
+    private fun times(lead: Double, step: Double, n: Int) = List(n) { lead + it * step to lead + it * step + step * 0.85 }
+
+    private val thaiClip = speech(0.2, 0.30, listOf(0.5, 0.8, 0.35, 0.7, 0.9, 0.3, 0.75, 0.55))
+    private val meClip = speech(0.5, 0.38, listOf(0.25, 0.3, 0.2, 0.4, 0.22, 0.12, 0.35, 0.3))
+    private val thaiTimes = times(0.2, 0.30, 8)
+    private val meTimes = times(0.5, 0.38, 8)
+    private val wordClip = speech(0.3, 0.7, listOf(0.6, 0.9))
+
+    /** The Thai wave only, as before a recording. */
+    private val thaiWave = waveDrawing(thaiClip, null)
+    private val wordWave = waveDrawing(wordClip, null)
+    /** Both waves, made with the word times of both clips. */
+    private val bothWaves = waveDrawing(thaiClip, meClip, thaiTimes, meTimes)
+
+    /** The value of the clock in the pictures. */
+    private val now = 1_000_000L
+
+    /** The round while the button [mode] plays, [done] (0..1) of the way through the playhead movements. */
+    private fun Screen.Round.playing(mode: Mode, done: Double): Screen.Round {
+        val segments = timeline(mode, waves!!.axis, thaiTimes, meTimes)
+        val end = segments.maxOf { it.startMs + it.durationMs }
+        return copy(playing = mode, playhead = Playhead(segments, now - (end * done).toLong()))
+    }
 
     private fun attempt(
         elevenlabs: Heard, paxa: Heard, explanation: String? = null, id: String = "a1",
@@ -93,24 +146,50 @@ class ScreenshotTest {
         paparazzi.snapshot {
             MaterialTheme(
                 colorScheme = if (dark) darkColorScheme(primary = Color(0xFF8AB4F8)) else lightColorScheme(primary = Color(0xFF13315C)),
-            ) { PracticeScreen(Sample(s, level, newVersion, earlier)) }
+            ) { CompositionLocalProvider(LocalPlayClock provides { now }) { PracticeScreen(Sample(s, level, newVersion, earlier)) } }
         }
 
     private fun scored(result: Attempt?, error: String? = null, score: Int = 4, item: Item = phrase) =
-        Screen.Round(item, Phase.Scored, canWordByWord = result != null, score = score, attempt = result, serverError = error)
+        Screen.Round(
+            item, Phase.Scored, canWordByWord = result != null, score = score, attempt = result, serverError = error,
+            waves = bothWaves,
+        )
+    private val listenRound = Screen.Round(phrase, Phase.Listen, waves = thaiWave)
+    private val compareRound = Screen.Round(phrase, Phase.Compare, canWordByWord = true, attempt = oneMismatch, waves = bothWaves)
 
     @Test fun login() = shot(Screen.Login)
-    @Test fun listen() = shot(Screen.Round(phrase, Phase.Listen))
-    @Test fun listenWord() = shot(Screen.Round(word, Phase.Listen, playing = Mode.THAI), newVersion = Updater.Available(12, "0.1.12"))
+    @Test fun listen() = shot(listenRound)
+    @Test fun listenDark() = shot(listenRound, dark = true)
+    // "Thai" plays: the playhead is at about 40 % of the wave.
+    @Test fun listenPlaying() = shot(listenRound.playing(Mode.THAI, 0.4))
+    @Test fun listenPlayingDark() = shot(listenRound.playing(Mode.THAI, 0.4), dark = true)
+    @Test fun listenWord() = shot(
+        Screen.Round(word, Phase.Listen, waves = wordWave).playing(Mode.THAI, 0.7), newVersion = Updater.Available(12, "0.1.12"),
+    )
     @Test fun listenRecording() = shot(
-        Screen.Round(phrase, Phase.Listen, recording = true),
+        listenRound.copy(recording = true),
         level = List(60) { i -> if (i < 15) 0f else (0.05f + 0.6f * kotlin.math.abs(kotlin.math.sin(i / 3.0)).toFloat()) },
     )
-    @Test fun listenNote() = shot(Screen.Round(word, Phase.Listen, note = "The recording was too short. Hold the button while you speak."))
-    // The server has answered in both "compare" pictures: the transcriptions must not be visible.
-    @Test fun compare() = shot(Screen.Round(phrase, Phase.Compare, canWordByWord = true, attempt = oneMismatch))
-    @Test fun compareWordByWordOff() = shot(Screen.Round(phrase, Phase.Compare, playing = Mode.ME))
-    @Test fun compareDark() = shot(Screen.Round(phrase, Phase.Compare, canWordByWord = true, attempt = oneMismatch), dark = true)
+    @Test fun listenNote() = shot(
+        Screen.Round(word, Phase.Listen, note = "The recording was too short. Hold the button while you speak.", waves = wordWave),
+    )
+    // A long phrase with the update banner: all buttons are on the screen; the wave gets the height that is left, or is not drawn.
+    @Test fun listenLongPhraseBanner() = shot(
+        Screen.Round(longPhrase, Phase.Listen, waves = thaiWave), newVersion = Updater.Available(12, "0.1.12"),
+    )
+    @Test fun compareLongPhraseBanner() = shot(
+        Screen.Round(longPhrase, Phase.Compare, waves = bothWaves), newVersion = Updater.Available(12, "0.1.12"), dark = true,
+    )
+    // The server has answered in the "compare" pictures: the transcriptions must not be visible.
+    @Test fun compare() = shot(compareRound)
+    // The word times of the recording have not arrived: the trimmed clips at speed 1.
+    @Test fun compareWordByWordOff() = shot(
+        Screen.Round(phrase, Phase.Compare, waves = waveDrawing(thaiClip, meClip)).playing(Mode.ME, 0.5),
+    )
+    @Test fun compareDark() = shot(compareRound, dark = true)
+    @Test fun compareOverlay() = shot(compareRound.playing(Mode.OVERLAY, 0.4))
+    @Test fun compareOverlayDark() = shot(compareRound.playing(Mode.OVERLAY, 0.4), dark = true)
+    @Test fun compareThaiThenMeDark() = shot(compareRound.playing(Mode.THAI_THEN_ME, 0.75), dark = true)
     @Test fun scoredTwoMatches() = shot(scored(twoMatches, score = 5))
     @Test fun scoredMismatch() = shot(scored(oneMismatch, score = 3))
     @Test fun scoredMismatchDark() = shot(scored(oneMismatch, score = 3), dark = true)
@@ -119,7 +198,7 @@ class ScreenshotTest {
     @Test fun scoredChangeScore() = shot(scored(oneMismatch, score = 3).copy(changeScore = true))
     @Test fun scoredPlaybackFailed() = shot(scored(twoMatches).copy(note = "Playback failed."))
     // The attempt of the round before has a score, and its save failed.
-    @Test fun listenEarlierFailed() = shot(Screen.Round(word, Phase.Listen), earlier = true)
+    @Test fun listenEarlierFailed() = shot(Screen.Round(word, Phase.Listen, waves = wordWave), earlier = true)
     @Test fun loadingEarlierFailed() = shot(Screen.Loading("Preparing the item… The first time can take a minute."), earlier = true)
     @Test fun scoredWaiting() = shot(scored(null))
     @Test fun scoredSaveFailed() = shot(scored(null, error = "No connection to the server.", item = word))
