@@ -1,0 +1,124 @@
+package app.thaivocab.practice.audio
+
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.media.PlaybackParams
+import android.os.Handler
+import android.os.Looper
+
+/**
+ * Plays PCM clips (mono, 16 kHz, range -1..1). One sound at a time: a new call stops the
+ * current sound. Call all functions on the main thread; `onDone` runs on the main thread.
+ */
+class Player {
+    private val main = Handler(Looper.getMainLooper())
+    private var track: AudioTrack? = null
+
+    /** Number of the current play call. A callback of an older call does nothing. */
+    private var generation = 0
+
+    /**
+     * Plays [clip] at [speed] (1 = normal) without a change of pitch. [onDone] runs after
+     * the last sample. It does not run when [stop] or a new play call ends the sound first.
+     */
+    fun play(clip: FloatArray, speed: Float = 1f, onDone: () -> Unit = {}) {
+        stop()
+        start(clip, speed, generation, onDone)
+    }
+
+    /**
+     * Plays the parts in order (clip and speed for each part) with [gapMs] of silence
+     * between two parts. [onDone] runs after the last part.
+     */
+    fun playSequence(parts: List<Pair<FloatArray, Float>>, gapMs: Long = 250, onDone: () -> Unit = {}) {
+        stop()
+        val gen = generation
+        fun next(i: Int) {
+            if (gen != generation) return
+            if (i >= parts.size) { onDone(); return }
+            start(parts[i].first, parts[i].second, gen) {
+                if (i + 1 < parts.size) main.postDelayed({ next(i + 1) }, gapMs) else next(i + 1)
+            }
+        }
+        next(0)
+    }
+
+    /** Stops the sound. The `onDone` of the stopped call does not run. */
+    fun stop() {
+        generation++
+        main.removeCallbacksAndMessages(null)
+        releaseTrack()
+    }
+
+    /** Stops the sound and frees the audio output. The player can be used again after this. */
+    fun release() = stop()
+
+    private fun releaseTrack() {
+        track?.let { t ->
+            runCatching { t.pause(); t.flush() }
+            t.release()
+        }
+        track = null
+    }
+
+    private fun start(clip: FloatArray, speed: Float, gen: Int, onDone: () -> Unit) {
+        if (clip.isEmpty()) { onDone(); return }
+        releaseTrack()
+        var finished = false
+        val finish = Runnable {
+            if (!finished && gen == generation) {
+                finished = true
+                releaseTrack()
+                onDone()
+            }
+        }
+        try {
+            val t = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                        .setSampleRate(RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(clip.size * Float.SIZE_BYTES)
+                .build()
+            track = t
+            t.write(clip, 0, clip.size, AudioTrack.WRITE_BLOCKING)
+            t.playbackParams = PlaybackParams().setSpeed(speed).setPitch(1f)
+            t.setNotificationMarkerPosition(clip.size)
+            t.setPlaybackPositionUpdateListener(object : AudioTrack.OnPlaybackPositionUpdateListener {
+                override fun onMarkerReached(track: AudioTrack?) = finish.run()
+                override fun onPeriodicNotification(track: AudioTrack?) {}
+            }, main)
+            t.play()
+            // Some devices do not report a marker at the last sample of a static track.
+            // From the calculated end on, this check reads the play position every 100 ms and
+            // runs `finish` when the position is at the last sample, or 5 seconds after the
+            // calculated end at the latest. `finish` runs once.
+            val expectedMs = (clip.size * 1000L / RATE / speed).toLong()
+            val startedAt = System.currentTimeMillis()
+            val check = object : Runnable {
+                override fun run() {
+                    if (finished || gen != generation) return
+                    val atEnd = runCatching { t.playbackHeadPosition >= clip.size }.getOrDefault(true)
+                    if (atEnd || System.currentTimeMillis() - startedAt > expectedMs + 5_000) finish.run()
+                    else main.postDelayed(this, 100)
+                }
+            }
+            main.postDelayed(check, expectedMs + 100)
+        } catch (e: RuntimeException) {
+            // The audio output refused the clip or the speed (IllegalArgumentException,
+            // IllegalStateException, UnsupportedOperationException): continue as after the last sample.
+            main.post(finish)
+        }
+    }
+}
