@@ -57,4 +57,6 @@ dependencies {
     implementation(project(":core"))
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
+    // The Android unit-test jar contains org.json as empty stubs. This is the real library.
+    testImplementation("org.json:json:20240303")
 }

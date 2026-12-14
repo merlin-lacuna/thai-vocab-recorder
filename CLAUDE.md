@@ -1,9 +1,10 @@
 # Thai Vocab Recorder – notes for AI agents
 
-- Two Android apps (Kotlin, Jetpack Compose): the phone recorder in `app/` and the Boox
-  tablet app in `boox/`. Shared code (store, sync, updater, shared windows) is in `core/`;
-  a change there affects both apps, so build both. Database and server functions for
-  Supabase are in `supabase/`. Overview and set-up: `README.md`.
+- Four Android apps (Kotlin, Jetpack Compose): the phone recorder in `app/`, the Boox
+  tablet app in `boox/`, the quiz app in `quiz/` and the pronunciation practice app in
+  `practice/`. Shared code (store, sync, login, recorder, updater, shared windows) is in
+  `core/`; a change there affects all four apps, so build all four. Database and server
+  functions for Supabase are in `supabase/`. Overview and set-up: `README.md`.
 - Gradle needs JDK 17 or newer. On the user's Windows computer:
   `export JAVA_HOME="$HOME/.jdks/jbr-21.0.11"`.
 - The Boox freezes an app after an install over USB. Run

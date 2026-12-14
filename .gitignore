@@ -13,3 +13,4 @@ supabase/.branches/
 /.env.local
 boox/src/test/snapshots/
 quiz/src/test/snapshots/
+practice/src/test/snapshots/

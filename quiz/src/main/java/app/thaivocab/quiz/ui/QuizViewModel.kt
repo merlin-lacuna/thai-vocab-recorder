@@ -12,6 +12,7 @@ import app.thaivocab.quiz.Answer
 import app.thaivocab.quiz.LabelOption
 import app.thaivocab.quiz.Option
 import app.thaivocab.quiz.Question
+import app.thaivocab.core.sync.Login
 import app.thaivocab.quiz.QuizApi
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
@@ -77,7 +78,7 @@ class QuizViewModel(app: Application) : AndroidViewModel(app), QuizActions {
     private fun onLoggedIn() {
         viewModelScope.launch {
             runCatching { _labels.value = api.labels() }
-                .onFailure { if (it is QuizApi.NotLoggedIn) _screen.value = Screen.Login }
+                .onFailure { if (it is Login.NotLoggedIn) _screen.value = Screen.Login }
             // Sends the push address again at each start, in case an earlier upload failed.
             api.endpoint?.let { e -> runCatching { api.registerPush(e) } }
         }
@@ -210,7 +211,7 @@ class QuizViewModel(app: Application) : AndroidViewModel(app), QuizActions {
 
     private fun handle(e: Throwable) {
         when (e) {
-            is QuizApi.NotLoggedIn -> _screen.value = Screen.Login
+            is Login.NotLoggedIn -> _screen.value = Screen.Login
             is java.io.IOException -> _screen.value = Screen.Failed("No internet connection. Try again.")
             else -> _screen.value = Screen.Failed(e.message ?: e.toString())
         }

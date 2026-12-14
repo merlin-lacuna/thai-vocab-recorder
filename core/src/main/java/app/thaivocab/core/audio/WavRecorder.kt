@@ -1,4 +1,4 @@
-package app.thaivocab.recorder.audio
+package app.thaivocab.core.audio
 
 import android.annotation.SuppressLint
 import android.media.AudioFormat
