@@ -335,8 +335,10 @@ const collectedAt = (w: { captured_at: string | null; created_at: string }) =>
 /**
  * Weakest word first:
  *   1. words whose most recent quiz answer was wrong (most recent wrong answer first),
- *   2. words that were never quizzed (oldest saved word first),
- *   3. all other words (word with the oldest last quiz first).
+ *   2. words that were never quizzed (a random word of this group),
+ *   3. all other words (a random word of this group).
+ * Groups 2 and 3 use a random choice, so that words saved together (for example
+ * the five tone names) do not come one after another.
  * Words that had an email quiz in the last RECENT_DAYS days are skipped. If that leaves
  * no word: with reuse = true all words of the list are used again; with reuse = false the
  * answer is null (the caller then tries the next word list).
@@ -379,9 +381,9 @@ async function chooseWord(
 
   const rank = (w: Word): [number, number] => {
     const l = last.get(w.id);
-    if (!l) return [1, Date.parse(w.created_at)];                // never quizzed: oldest first
+    if (!l) return [1, Math.random()];                           // never quizzed: random
     if (l.correct === false) return [0, -Date.parse(l.at)];      // wrong: most recent first
-    return [2, Date.parse(l.at)];                                // others: oldest quiz first
+    return [2, Math.random()];                                   // others: random
   };
   // If every word was quizzed recently (small label lists), use all words again.
   const period = opts.period;
@@ -389,11 +391,10 @@ async function chooseWord(
     (!period || (collectedAt(w) >= period.from.getTime() && collectedAt(w) < period.to.getTime())));
   let candidates = allowed.filter((w) => !skip.has(w.id));
   if (candidates.length === 0 && opts.reuse !== false) candidates = allowed;
-  candidates.sort((a, b) => {
-    const [ga, ta] = rank(a), [gb, tb] = rank(b);
-    return ga - gb || ta - tb;
-  });
-  return candidates[0] ?? null;
+  // Rank each word once: rank() gives a new random number on each call.
+  const ranked = candidates.map((w) => ({ w, r: rank(w) }));
+  ranked.sort((a, b) => a.r[0] - b.r[0] || a.r[1] - b.r[1]);
+  return ranked[0]?.w ?? null;
 }
 
 /**
