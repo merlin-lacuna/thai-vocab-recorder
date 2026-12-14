@@ -25,6 +25,9 @@ Tones (mark on the first vowel letter of the syllable):
   mid: no mark (maa) | low: grave (màa) | falling: circumflex (mâa) | high: acute (máa)
   rising: caron (mǎa). Use the real spoken tone of each syllable.
 Format: lowercase; syllables of one word joined with "-"; words separated by a space.
+Tone names in English text: say only "mid tone", "low tone", "falling tone", "high tone" or
+  "rising tone" (เสียงสามัญ, เสียงเอก, เสียงโท, เสียงตรี, เสียงจัตวา). Never use numbered names such
+  as "first tone", "second tone" or "tone 3".
 Examples:
   อุบัติเหตุ ù-bàt-dtì-hèet | ปลา bplaa | ตลาด dtà-làat | จั๊กจี้ ják-jîi | เสียว sǐao
   ขอบคุณครับ kɔ̀ɔp-kun kráp | แม่น้ำ mɛ̂ɛ-náam | เธอ təə | มือถือ mʉʉ-tʉ̌ʉ | เด็ก dèk
