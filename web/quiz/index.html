@@ -1,6 +1,8 @@
 <!doctype html>
 <!-- Answer page for the quiz emails. Static file: it gets the quiz data from the Supabase
-     Edge Function "daily-quiz", which also records the answer. Address: ...?q=<quiz id>&c=<choice> -->
+     Edge Function "daily-quiz", which also records the answer. Address: ...?q=<quiz id>&c=<choice>
+     After a correct answer, the button "Next quiz" gets a practice quiz (?action=more) and shows
+     it on the same page. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -44,6 +46,10 @@
   button.choice:disabled { opacity:.6; }
   .timer { font-size:28px; font-weight:bold; margin-top:8px; font-variant-numeric:tabular-nums; }
   .time { font-size:17px; margin-top:8px; opacity:.95; }
+  .next { display:block; width:100%; margin-top:18px; padding:14px; border:0; border-radius:12px;
+          background:var(--blue); color:#fff; font-size:19px; font-weight:bold; font-family:inherit; cursor:pointer; }
+  .next:disabled { opacity:.6; cursor:default; }
+  .err { color:var(--bad); text-align:center; margin-top:10px; }
 </style>
 </head>
 <body>
@@ -52,7 +58,12 @@
 const API = "https://vazojhdllcilzbdtavww.supabase.co/functions/v1/daily-quiz";
 const app = document.getElementById("app");
 const params = new URLSearchParams(location.search);
-const q = params.get("q"), c = params.get("c");
+let q = params.get("q");
+const c = params.get("c");
+// Quizzes from the "Next quiz" button: their answers are saved with src=web.
+let web = params.get("w") === "1";
+// Quiz ids shown since the page was opened, so that "Next quiz" skips their words.
+const round = q ? [q] : [];
 
 const esc = s => String(s ?? "").replace(/[&<>"]/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[ch]));
 function mark(sentence, word) {
@@ -90,7 +101,7 @@ function answer(choice) {
   // The timer pauses while the page waits for the server.
   const waitStart = performance.now();
   clearInterval(ticker);
-  fetch(`${API}?q=${encodeURIComponent(q)}&c=${choice}${msPart}`)
+  fetch(`${API}?q=${encodeURIComponent(q)}&c=${choice}${msPart}${web ? "&src=web" : ""}`)
     .then(r => r.json().then(d => {
       if (t0 !== null) t0 += performance.now() - waitStart;
       return r.ok ? render(d, ms) : Promise.reject(d.error);
@@ -138,7 +149,10 @@ function render(d, ms) {
           <div class="en">${mark(d.sentence_en, d.highlight)}</div></div>
         <h2>The other choices</h2>
         ${d.options.filter(o => !o.correct).map(o => sentence(o)).join("")}
+        <button class="next" id="next">Next quiz</button>
+        <div class="err" id="nexterr"></div>
       </div>`;
+    document.getElementById("next").onclick = nextQuiz;
   } else {
     // Wrong answer: the timer keeps running in timed mode.
     const others = ms == null
@@ -162,6 +176,30 @@ function render(d, ms) {
       ticker = setInterval(() => { el.textContent = secs(elapsed()); }, 100);
     }
   }
+}
+
+function nextQuiz() {
+  const b = document.getElementById("next"), err = document.getElementById("nexterr");
+  b.disabled = true;
+  b.textContent = "Loading the next quiz…";
+  err.textContent = "";
+  const exclude = round.slice(-50).join(",");
+  fetch(`${API}?action=more&from=${encodeURIComponent(q)}&exclude=${exclude}`)
+    .then(r => r.json().then(d => r.ok ? d : Promise.reject(d.error)))
+    .then(d => {
+      q = d.id;
+      web = true;
+      round.push(d.id);
+      // The address now opens the new quiz, also after a reload.
+      history.replaceState(null, "", `?q=${encodeURIComponent(d.id)}&w=1`);
+      window.scrollTo(0, 0);
+      showQuestion(d);
+    })
+    .catch(e => {
+      b.disabled = false;
+      b.textContent = "Next quiz";
+      err.textContent = `Could not load the next quiz: ${e}`;
+    });
 }
 
 if (!q) {

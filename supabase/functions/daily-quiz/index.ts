@@ -41,6 +41,15 @@
 //   The answer request (?q=&c=&ms=) is the same as for the web page, plus &src=app
 //   (quiz_events.quiz_type = 'app_sentence_timed').
 //
+// For the "Next quiz" button of the web page (no login):
+//   GET    ?action=more&from=<quiz id>[&exclude=id,id]
+//                                       -> a practice quiz like ?action=practice with any word. The
+//                                          page must send the id of a quiz that it showed (from);
+//                                          the function accepts only a quiz created in the last
+//                                          MORE_DAYS days, and at most MORE_PER_DAY new quizzes per
+//                                          day. The answer request then has &src=web
+//                                          (quiz_events.quiz_type = 'web_sentence_timed').
+//
 // The answer page itself is a static page on the user's web server (web/quiz/), because Supabase
 // changes text/html to text/plain on its own domains. The quiz id is a random UUID; the
 // function returns only the data of that one quiz.
@@ -179,6 +188,7 @@ Deno.serve(async (req) => {
   const url = new URL(req.url);
   const action = url.searchParams.get("action");
   if (action === "practice" || action === "push") return app(req, url, action);
+  if (action === "more" && req.method === "GET") return more(url);
   if (action) return sender(req, url, action);
   if (req.method !== "GET") return json({ error: "method not allowed" }, 405);
 
@@ -215,12 +225,14 @@ Deno.serve(async (req) => {
   const now = Date.now();
 
   // One row per click, so wrong tries count too.
-  const fromApp = url.searchParams.get("src") === "app";
+  const src = url.searchParams.get("src");
+  const fromApp = src === "app";
   await db.from("quiz_events").insert({
     user_id: quiz.user_id, item_id: quiz.item_id,
     asked_at: timed ? new Date(now - ms).toISOString() : quiz.created_at,
     answered_at: new Date(now).toISOString(), correct: chosen.correct,
-    quiz_type: fromApp ? "app_sentence_timed" : timed ? "email_sentence_timed" : "email_sentence",
+    quiz_type: fromApp ? "app_sentence_timed" : src === "web" ? "web_sentence_timed"
+      : timed ? "email_sentence_timed" : "email_sentence",
     answer: chosen.thai,
   });
 
@@ -640,44 +652,64 @@ async function app(req: Request, url: URL, action: string) {
     return json({ ok: true });
   }
 
-  if (action === "practice" && req.method === "GET") {
-    const labels = labelList(url);
-    const key = labels.length ? labels.join(",") : null;
-    // exclude: ids of the quizzes already asked in this round; the function skips their words.
-    const shownIds = (url.searchParams.get("exclude") ?? "").split(",").filter((s) => UUID.test(s)).slice(0, 50);
-    const { data: shown } = shownIds.length
-      ? await db.from("email_quizzes").select("item_id").in("id", shownIds)
-      : { data: [] };
-    const exclude = (shown ?? []).map((r) => r.item_id as string);
-
-    // A prepared quiz for the same filter, if its word is not already in this round.
-    let q = db.from("email_quizzes").select("*").eq("source", "app").is("shown_at", null);
-    q = key ? q.eq("labels", key) : q.is("labels", null);
-    const { data: prepared } = await q.order("created_at");
-    let quiz: Quiz | null = ((prepared ?? []) as Quiz[]).find((p) => !exclude.includes(p.item_id)) ?? null;
-    if (quiz) {
-      await db.from("email_quizzes").update({ shown_at: new Date().toISOString() }).eq("id", quiz.id);
-    } else {
-      try {
-        quiz = await createQuiz(labels.length ? labels : null, { exclude, source: "app", labelsKey: key, shown: true });
-      } catch (e) {
-        return json({ error: `could not create a quiz: ${(e as Error).message}` }, 500);
-      }
-    }
-    if (!quiz) return json({ error: labels.length ? "no words with these labels" : "no words" }, 404);
-
-    // Prepare the next quiz after the response is sent.
-    const next = prepare(labels, [...exclude, quiz.item_id]).catch((e) => console.error("prepare:", e.message));
-    // deno-lint-ignore no-explicit-any
-    (globalThis as any).EdgeRuntime?.waitUntil(next);
-
-    return json({
-      id: quiz.id, sentence_en: quiz.sentence_en, highlight: quiz.highlight,
-      options: quiz.options.map((o) => ({ thai: o.thai })),
-    });
-  }
+  if (action === "practice" && req.method === "GET") return practice(labelList(url), url);
 
   return json({ error: "unknown action" }, 400);
+}
+
+const MORE_DAYS = 14;      // the web page's "Next quiz" works from a quiz of the last 14 days
+const MORE_PER_DAY = 60;   // the button stops when the quiz app and the web page made this many quizzes in 24 h
+
+/** "Next quiz" on the web page: a practice quiz with any word, without a login. */
+async function more(url: URL) {
+  const from = url.searchParams.get("from") ?? "";
+  if (!UUID.test(from)) return json({ error: "quiz not found" }, 404);
+  const since = new Date(Date.now() - MORE_DAYS * 86_400_000).toISOString();
+  const { data: ok } = await db.from("email_quizzes").select("id")
+    .eq("id", from).eq("user_id", USER_ID).gte("created_at", since).maybeSingle();
+  if (!ok) return json({ error: "this quiz link is too old for more quizzes" }, 403);
+  const { count } = await db.from("email_quizzes").select("id", { count: "exact", head: true })
+    .eq("user_id", USER_ID).eq("source", "app")
+    .gte("created_at", new Date(Date.now() - 86_400_000).toISOString());
+  if ((count ?? 0) >= MORE_PER_DAY) return json({ error: "enough quizzes for today" }, 429);
+  return practice([], url);
+}
+
+/** A practice quiz for the label filter (empty = any word); the quiz app and the web page. */
+async function practice(labels: string[], url: URL) {
+  const key = labels.length ? labels.join(",") : null;
+  // exclude: ids of the quizzes already asked in this round; the function skips their words.
+  const shownIds = (url.searchParams.get("exclude") ?? "").split(",").filter((s) => UUID.test(s)).slice(0, 50);
+  const { data: shown } = shownIds.length
+    ? await db.from("email_quizzes").select("item_id").in("id", shownIds)
+    : { data: [] };
+  const exclude = (shown ?? []).map((r) => r.item_id as string);
+
+  // A prepared quiz for the same filter, if its word is not already in this round.
+  let q = db.from("email_quizzes").select("*").eq("source", "app").is("shown_at", null);
+  q = key ? q.eq("labels", key) : q.is("labels", null);
+  const { data: prepared } = await q.order("created_at");
+  let quiz: Quiz | null = ((prepared ?? []) as Quiz[]).find((p) => !exclude.includes(p.item_id)) ?? null;
+  if (quiz) {
+    await db.from("email_quizzes").update({ shown_at: new Date().toISOString() }).eq("id", quiz.id);
+  } else {
+    try {
+      quiz = await createQuiz(labels.length ? labels : null, { exclude, source: "app", labelsKey: key, shown: true });
+    } catch (e) {
+      return json({ error: `could not create a quiz: ${(e as Error).message}` }, 500);
+    }
+  }
+  if (!quiz) return json({ error: labels.length ? "no words with these labels" : "no words" }, 404);
+
+  // Prepare the next quiz after the response is sent.
+  const next = prepare(labels, [...exclude, quiz.item_id]).catch((e) => console.error("prepare:", e.message));
+  // deno-lint-ignore no-explicit-any
+  (globalThis as any).EdgeRuntime?.waitUntil(next);
+
+  return json({
+    id: quiz.id, sentence_en: quiz.sentence_en, highlight: quiz.highlight,
+    options: quiz.options.map((o) => ({ thai: o.thai })),
+  });
 }
 
 /** Sends a UnifiedPush message to every saved address; removes addresses that are gone. */

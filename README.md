@@ -339,6 +339,12 @@ fewer emails were sent today than are due, so a second start of the mail job at 
 send time sends no second email. The subject holds the send time of the slot, for example
 `Thai Sentence Quiz - 12/12/2026, 13:00`.
 
+After a correct answer, the quiz page shows a **Next quiz** button. The button gets a
+practice quiz with any word (`?action=more`, the same word choice and prepared quizzes as
+the quiz app) and shows it on the same page. The function accepts the button only from a
+quiz created in the last 14 days, and stops it after 60 practice quizzes in 24 hours.
+Answers to these quizzes have `quiz_events.quiz_type = 'web_sentence_timed'`.
+
 Other apps can use the database with any Supabase client library
 (JavaScript, Python, Dart/Flutter, Kotlin, Swift) or with plain HTTP (REST API).
 They sign in with the same email and password; Row Level Security makes sure that each
