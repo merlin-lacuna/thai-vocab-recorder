@@ -21,8 +21,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-/** One finished question of a round, for the summary. */
-data class Result(val thai: String, val english: String, val seconds: Double, val tries: Int)
+/** One finished question of a round, for the summary. [seconds]: null when the time does not count. */
+data class Result(val thai: String, val english: String, val seconds: Double?, val tries: Int)
 
 sealed interface Screen {
     data object Login : Screen
@@ -168,7 +168,7 @@ class QuizViewModel(app: Application) : AndroidViewModel(app), QuizActions {
                 startedAt += SystemClock.elapsedRealtime() - waitStart // the wait does not count
                 if (a.correct) {
                     val tries = s.wrong.size + 1
-                    results += Result(a.word.thai, a.word.english, ms / 1000.0, tries)
+                    results += Result(a.word.thai, a.word.english, (ms / 1000.0).takeIf { a.timeValid }, tries)
                     _screen.value = Screen.Solved(s.number, s.question, a, ms / 1000.0, tries)
                 } else {
                     _screen.value = s.copy(wrong = s.wrong + (choice to a.options[choice]), checking = false)

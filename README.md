@@ -345,6 +345,15 @@ the quiz app) and shows it on the same page. The function accepts the button onl
 quiz created in the last 14 days, and stops it after 60 practice quizzes in 24 hours.
 Answers to these quizzes have `quiz_events.quiz_type = 'web_sentence_timed'`.
 
+An answer time over 3 minutes does not count: the function saves the row in `quiz_events`
+with `time_valid = false`. For time statistics, use only rows with `time_valid = true`;
+the column `correct` counts in all rows.
+
+Each quiz can be finished once. The first correct answer sets `email_quizzes.completed_at`.
+When the same email link or notification is opened again, the page and the quiz app show
+"You already took this quiz", and the function saves nothing. A quiz with only wrong answers
+stays open.
+
 Other apps can use the database with any Supabase client library
 (JavaScript, Python, Dart/Flutter, Kotlin, Swift) or with plain HTTP (REST API).
 They sign in with the same email and password; Row Level Security makes sure that each

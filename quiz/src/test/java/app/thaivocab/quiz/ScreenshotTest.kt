@@ -75,11 +75,12 @@ class ScreenshotTest {
     @Test fun question() = shot(Screen.Asking(2, question, emptyMap(), checking = false))
     @Test fun questionWrongTry() = shot(Screen.Asking(2, question, mapOf(0 to options[0]), checking = false))
     @Test fun solved() = shot(Screen.Solved(2, question, answer, 7.4, 2))
+    @Test fun solvedTooSlow() = shot(Screen.Solved(2, question, answer.copy(timeValid = false), 754.0, 1))
     @Test fun summary() = shot(Screen.Summary(listOf(
         Result("ลูกทูนหัว", "godson, goddaughter", 7.4, 2),
         Result("โน้มน้าว", "to convince", 4.1, 1),
         Result("กระดานดำ", "blackboard", 3.2, 1),
         Result("คัดตัว", "to audition", 12.8, 3),
-        Result("หิ้ว", "to carry by hand", 5.0, 1),
+        Result("หิ้ว", "to carry by hand", null, 1),
     )))
 }

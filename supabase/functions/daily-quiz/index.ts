@@ -6,6 +6,10 @@
 //                                       -> JSON for the answer page; writes one quiz_events row.
 //                                          With ms: asked_at = answered_at - ms (time from the
 //                                          moment the page showed the choices to the tap)
+//                                          An answer time over MAX_TIME_MS is saved with
+//                                          quiz_events.time_valid = false.
+//   Both requests give HTTP 409 {error, already: true, completed_at, ...answer data} when the
+//   quiz already has a correct answer (email_quizzes.completed_at); nothing is saved then.
 //   GET ?q=<quiz id>&format=email       -> the email HTML (as text; Supabase sends HTML as text/plain)
 //
 // For the sending job on the user's server (header x-quiz-send-token = secret QUIZ_SEND_TOKEN):
@@ -70,7 +74,7 @@ const CORS = {
 type Option = { thai: string; romanization: string; english: string; correct: boolean };
 type Quiz = {
   id: string; user_id: string; item_id: string; sentence_en: string; highlight: string;
-  options: Option[]; created_at: string;
+  options: Option[]; created_at: string; completed_at: string | null;
 };
 
 const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
@@ -82,6 +86,9 @@ function json(body: unknown, status = 200) {
     status, headers: { ...CORS, "Content-Type": "application/json; charset=utf-8" },
   });
 }
+
+/** Longer answer times do not count: the quiz page probably stayed open unused. */
+const MAX_TIME_MS = 180_000;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -208,6 +215,9 @@ Deno.serve(async (req) => {
     return new Response(emailHtml(quiz), { headers: { ...CORS, "Content-Type": "text/plain; charset=utf-8" } });
   }
 
+  // Each quiz can be finished once: a second click on the same email link or notification.
+  if (quiz.completed_at) return alreadyDone(quiz, item, quiz.completed_at);
+
   if (!url.searchParams.has("c")) {
     return json({
       sentence_en: quiz.sentence_en, highlight: quiz.highlight,
@@ -219,32 +229,67 @@ Deno.serve(async (req) => {
   if (!Number.isInteger(c) || c < 0 || c >= quiz.options.length) return json({ error: "bad choice" }, 400);
   const chosen = quiz.options[c];
 
-  // Answer time measured by the page; accepted up to one hour.
+  // Answer time measured by the page (at most one year, so that asked_at stays a sensible date).
   const ms = Number(url.searchParams.get("ms"));
-  const timed = Number.isInteger(ms) && ms > 0 && ms <= 3_600_000;
+  const timed = Number.isInteger(ms) && ms > 0 && ms <= 365 * 86_400_000;
+  const timeValid = timed && ms <= MAX_TIME_MS;
   const now = Date.now();
+
+  // The first correct answer finishes the quiz. The filter on completed_at lets only one of
+  // two open tabs do this.
+  if (chosen.correct) {
+    const { data: claimed, error } = await db.from("email_quizzes")
+      .update({ completed_at: new Date(now).toISOString() })
+      .eq("id", quiz.id).is("completed_at", null).select("id");
+    if (error) return json({ error: error.message }, 500);
+    if (claimed.length === 0) return alreadyDone(quiz, item, new Date(now).toISOString());
+  }
 
   // One row per click, so wrong tries count too.
   const src = url.searchParams.get("src");
   const fromApp = src === "app";
-  await db.from("quiz_events").insert({
+  const { error: saveError } = await db.from("quiz_events").insert({
     user_id: quiz.user_id, item_id: quiz.item_id,
     asked_at: timed ? new Date(now - ms).toISOString() : quiz.created_at,
     answered_at: new Date(now).toISOString(), correct: chosen.correct,
     quiz_type: fromApp ? "app_sentence_timed" : src === "web" ? "web_sentence_timed"
       : timed ? "email_sentence_timed" : "email_sentence",
-    answer: chosen.thai,
+    answer: chosen.thai, time_valid: timeValid,
   });
+  if (saveError) {
+    // Open the quiz again, so that the answer can be sent once more.
+    if (chosen.correct) await db.from("email_quizzes").update({ completed_at: null }).eq("id", quiz.id);
+    return json({ error: saveError.message }, 500);
+  }
 
+  return json({ correct: chosen.correct, choice: c, time_valid: timeValid, ...await answerData(quiz, item) });
+});
+
+type Item = {
+  thai: string; romanization: string; english: string; part_of_speech: string | null;
+  native_audio_path: string | null;
+};
+
+/** HTTP 409 for a quiz that already has a correct answer. The quiz app shows the error text. */
+async function alreadyDone(quiz: Quiz, item: Item, at: string) {
+  const when = new Intl.DateTimeFormat("en-GB", {
+    timeZone: TIME_ZONE, day: "numeric", month: "long", hour: "2-digit", minute: "2-digit",
+  }).format(new Date(at));
+  return json({
+    error: `You already took this quiz (${when}).`,
+    already: true, completed_at: at, ...await answerData(quiz, item),
+  }, 409);
+}
+
+/** The word, its recording and the meaning of every choice. */
+async function answerData(quiz: Quiz, item: Item) {
   let nativeAudioUrl: string | null = null;
   if (item.native_audio_path) {
     const { data } = await db.storage.from("vocab-audio").createSignedUrl(item.native_audio_path, 60 * 60 * 24);
     nativeAudioUrl = data?.signedUrl ?? null;
   }
 
-  return json({
-    correct: chosen.correct,
-    choice: c,
+  return {
     sentence_en: quiz.sentence_en,
     highlight: quiz.highlight,
     word: {
@@ -255,8 +300,8 @@ Deno.serve(async (req) => {
     // The page shows the meaning of every choice after the right answer, and the
     // meaning of the clicked choice after a wrong one.
     options: quiz.options,
-  });
-});
+  };
+}
 
 // ---------------------------------------------------------------------------------------
 // Quiz creation

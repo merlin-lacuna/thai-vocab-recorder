@@ -22,6 +22,8 @@ data class Answer(
     val word: Word,
     val nativeAudioUrl: String?,
     val options: List<Option>,
+    /** False when the answer took over 3 minutes: the server does not count the time. */
+    val timeValid: Boolean = true,
 )
 
 /** The label type is in core, shared with the practice app. This name keeps the quiz code unchanged. */
@@ -71,6 +73,7 @@ class QuizApi private constructor(context: Context) {
                 val o = opts.getJSONObject(i)
                 Option(o.optString("thai"), o.optString("romanization"), o.optString("english"), o.optBoolean("correct"))
             },
+            timeValid = j.optBoolean("time_valid", true),
         )
     }
 

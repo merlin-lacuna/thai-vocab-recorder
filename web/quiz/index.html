@@ -1,6 +1,8 @@
 <!doctype html>
 <!-- Answer page for the quiz emails. Static file: it gets the quiz data from the Supabase
      Edge Function "daily-quiz", which also records the answer. Address: ...?q=<quiz id>&c=<choice>
+     A quiz can be finished once: for a finished quiz the function answers with HTTP 409, and the
+     page shows "You already took this quiz" with the solution.
      After a correct answer, the button "Next quiz" gets a practice quiz (?action=more) and shows
      it on the same page. -->
 <html lang="en">
@@ -77,11 +79,12 @@ const sentence = (o, cls) =>
 // Timed mode (address ?q=<id>): the timer starts when the page shows the choices.
 // Old emails link straight to an answer (?q=<id>&c=<n>): untimed.
 let t0 = null, ticker = null;
-const elapsed = () => Math.round(performance.now() - t0);
+// Date.now() also counts the time while the phone or computer sleeps; performance.now() may not.
+const elapsed = () => Date.now() - t0;
 const secs = ms => (ms / 1000).toFixed(1) + " s";
 
 function startTimer() {
-  t0 = performance.now();
+  t0 = Date.now();
   const el = document.getElementById("timer");
   ticker = setInterval(() => { if (el) el.textContent = secs(elapsed()); }, 100);
 }
@@ -99,12 +102,12 @@ function answer(choice) {
   app.querySelectorAll("button.choice").forEach(b => b.disabled = true);
   const msPart = ms === null ? "" : `&ms=${ms}`;
   // The timer pauses while the page waits for the server.
-  const waitStart = performance.now();
+  const waitStart = Date.now();
   clearInterval(ticker);
   fetch(`${API}?q=${encodeURIComponent(q)}&c=${choice}${msPart}${web ? "&src=web" : ""}`)
     .then(r => r.json().then(d => {
-      if (t0 !== null) t0 += performance.now() - waitStart;
-      return r.ok ? render(d, ms) : Promise.reject(d.error);
+      if (t0 !== null) t0 += Date.now() - waitStart;
+      return r.ok || d.already ? render(d, ms) : Promise.reject(d.error);
     }))
     .catch(e => { app.innerHTML = `<div class="msg">Could not save the answer: ${esc(e)}</div>`; });
 }
@@ -125,8 +128,11 @@ function showQuestion(d) {
 function render(d, ms) {
   const right = d.options.find(o => o.correct);
   const chosen = d.options[d.choice];
+  const solved = d.correct || d.already;
   const w = d.word;
-  const timeLine = ms == null ? "" : `<div class="time">${d.correct ? "Answered in" : "Time so far:"} ${secs(ms)}</div>`;
+  const timeLine = ms == null || d.already ? ""
+    : d.time_valid === false ? `<div class="time">Time not counted (over 3 minutes)</div>`
+    : `<div class="time">${d.correct ? "Answered in" : "Time so far:"} ${secs(ms)}</div>`;
   const audio = d.native_audio_url
     ? `<a href="${esc(d.native_audio_url)}" target="_blank">▶ Native recording</a>`
     : `<span class="none">No native recording yet</span>`;
@@ -138,10 +144,12 @@ function render(d, ms) {
       <div class="audio">${audio}</div>
     </div>`;
 
-  if (d.correct) {
+  if (solved) {
     clearInterval(ticker);
     app.innerHTML = `
-      <div class="head ok"><div class="th">ถูกต้อง!</div><div class="en">Correct – well done.</div>${timeLine}</div>
+      ${d.already
+        ? `<div class="head"><div class="th">ทำแล้ว</div><div class="en">${esc(d.error)}</div></div>`
+        : `<div class="head ok"><div class="th">ถูกต้อง!</div><div class="en">Correct – well done.</div>${timeLine}</div>`}
       <div class="body">
         ${wordBlock}
         <h2>The sentence</h2>
@@ -206,11 +214,11 @@ if (!q) {
   app.innerHTML = `<div class="msg">Open this page from a quiz email.</div>`;
 } else if (c === null) {
   fetch(`${API}?q=${encodeURIComponent(q)}`)
-    .then(r => r.json().then(d => r.ok ? showQuestion(d) : Promise.reject(d.error)))
+    .then(r => r.json().then(d => r.ok ? showQuestion(d) : d.already ? render(d, null) : Promise.reject(d.error)))
     .catch(e => { app.innerHTML = `<div class="msg">Could not load the quiz: ${esc(e)}</div>`; });
 } else {
   fetch(`${API}?q=${encodeURIComponent(q)}&c=${encodeURIComponent(c)}`)
-    .then(r => r.json().then(d => r.ok ? render(d, null) : Promise.reject(d.error)))
+    .then(r => r.json().then(d => r.ok || d.already ? render(d, null) : Promise.reject(d.error)))
     .catch(e => { app.innerHTML = `<div class="msg">Could not load the quiz: ${esc(e)}</div>`; });
 }
 </script>

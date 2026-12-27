@@ -210,7 +210,8 @@ private fun SolvedView(vm: QuizActions, s: Screen.Solved) {
     val a = s.answer
     Text("ถูกต้อง!", color = Green, fontSize = 32.sp, fontWeight = FontWeight.Bold)
     Text(
-        String.format(Locale.US, "Answered in %.1f s", s.seconds) +
+        (if (a.timeValid) String.format(Locale.US, "Answered in %.1f s", s.seconds)
+        else "Time not counted (over 3 minutes)") +
             if (s.tries > 1) " · ${s.tries} tries" else " · first try",
     )
     Card {
@@ -257,7 +258,7 @@ private fun SummaryView(vm: QuizActions, s: Screen.Summary) {
                 Text(r.english, style = MaterialTheme.typography.bodySmall)
             }
             Text(
-                String.format(Locale.US, "%.1f s", r.seconds) + if (r.tries == 1) "  ✓" else "  ${r.tries} tries",
+                (r.seconds?.let { String.format(Locale.US, "%.1f s", it) } ?: "–") + if (r.tries == 1) "  ✓" else "  ${r.tries} tries",
                 color = if (r.tries == 1) Green else Red, textAlign = TextAlign.End,
             )
         }
