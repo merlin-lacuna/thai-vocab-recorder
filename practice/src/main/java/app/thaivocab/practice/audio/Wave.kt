@@ -72,13 +72,13 @@ class WaveDrawing(val axis: WaveAxis, val thai: FloatArray, val me: FloatArray?)
 fun waveDrawing(
     thai: Clip, me: Clip?,
     thaiTimes: List<Pair<Double, Double>>? = null, meTimes: List<Pair<Double, Double>>? = null,
-    buckets: Int = WAVE_BUCKETS,
+    buckets: Int = WAVE_BUCKETS, speed: Float = 1f,
 ): WaveDrawing {
     if (me == null) {
         val axis = WaveAxis(ClipSpan(thai.full.size, thai.trimmed.size, thai.full.size - thai.trimmed.size, thai.trimmed.size), null)
         return WaveDrawing(axis, peaks(thai.trimmed, buckets), null)
     }
-    val plan = overlay(thai, me, thaiTimes, meTimes)
+    val plan = overlay(thai, me, thaiTimes, meTimes, speed)
     val axis = WaveAxis(
         ClipSpan(thai.full.size, thai.trimmed.size, plan.thaiFrom, plan.thai.size),
         ClipSpan(me.full.size, me.trimmed.size, plan.meFrom, plan.me.size),
@@ -111,22 +111,25 @@ private fun ms(samples: Int, speed: Float = 1f): Long = (samples * 1000.0 / RATE
  *
  * "Thai" and "Me" play the clip without leading silence. That clip can start before and end
  * after the part in the drawing: the playhead waits at the left end and at the right end of the wave.
+ * [speed] is the speed of the Thai recording, as in [parts].
  * "Word by word" needs [thaiTimes] and [meTimes]; without them it returns no segment.
  */
 fun timeline(
     mode: Mode, axis: WaveAxis,
     thaiTimes: List<Pair<Double, Double>>? = null, meTimes: List<Pair<Double, Double>>? = null,
-    gapMs: Long = SEQUENCE_GAP_MS,
+    gapMs: Long = SEQUENCE_GAP_MS, speed: Float = 1f,
 ): List<Segment> {
     val me = axis.me
     val segments = when (mode) {
-        Mode.THAI -> whole(Track.THAI, axis.thai, axis::thaiAt, 0)
+        Mode.THAI -> whole(Track.THAI, axis.thai, axis::thaiAt, 0, speed)
         Mode.ME -> if (me == null) emptyList() else whole(Track.ME, me, axis::meAt, 0)
         Mode.THAI_THEN_ME ->
             if (me == null) emptyList()
+            else if (speed != 1f) whole(Track.THAI, axis.thai, axis::thaiAt, 0, speed) +
+                whole(Track.ME, me, axis::meAt, ms(axis.thai.trimmed, speed) + gapMs, part = 1)
             else whole(Track.THAI, axis.thai, axis::thaiAt, 0) +
                 whole(Track.ME, me, axis::meAt, ms(axis.thai.trimmed) + (THEN_GAP * 1000).toLong())
-        Mode.OVERLAY -> listOf(Segment(Track.BOTH, 0f, 1f, 0, (axis.seconds * 1000).roundToLong()))
+        Mode.OVERLAY -> listOf(Segment(Track.BOTH, 0f, 1f, 0, (axis.seconds * 1000 / speed).roundToLong()))
         Mode.WORD_BY_WORD -> if (me == null || thaiTimes == null || meTimes == null) emptyList() else {
             var at = 0L
             var part = 0
@@ -138,7 +141,7 @@ fun timeline(
                     Triple(Track.THAI, axis.thaiAt(mFrom) to axis.thaiAt(mTo), mTo - mFrom),
                     Triple(Track.ME, axis.meAt(uFrom) to axis.meAt(uTo), uTo - uFrom),
                 ).map { (track, span, samples) ->
-                    val duration = ms(samples, speedFor(samples, target))
+                    val duration = ms(samples, speedFor(samples, target) * speed)
                     Segment(track, span.first, span.second, at, duration, part++).also { at += duration + gapMs }
                 }
             }
@@ -152,16 +155,16 @@ fun timeline(
  * the left end while the sound before the drawn part plays, the movement through the drawn
  * part, and a wait at the right end while the sound after the drawn part plays.
  */
-private fun whole(track: Track, span: ClipSpan, at: (Int) -> Float, startMs: Long): List<Segment> {
+private fun whole(track: Track, span: ClipSpan, at: (Int) -> Float, startMs: Long, speed: Float = 1f, part: Int = 0): List<Segment> {
     val first = span.full - span.trimmed            // the first sample that plays
     val from = span.from.coerceIn(first, span.full)  // the drawn part that plays: from..to
     val to = (span.from + span.size).coerceIn(from, span.full)
-    val before = ms(from - first)
-    val moving = ms(to - from)
+    val before = ms(from - first, speed)
+    val moving = ms(to - from, speed)
     return listOf(
-        Segment(track, at(from), at(from), startMs, before),
-        Segment(track, at(from), at(to), startMs + before, moving),
-        Segment(track, at(to), at(to), startMs + before + moving, ms(span.full - to)),
+        Segment(track, at(from), at(from), startMs, before, part),
+        Segment(track, at(from), at(to), startMs + before, moving, part),
+        Segment(track, at(to), at(to), startMs + before + moving, ms(span.full - to, speed), part),
     )
 }
 

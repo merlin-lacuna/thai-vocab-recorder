@@ -171,4 +171,25 @@ class WaveTest {
         assertNull(playheadAt(segments, 1000))
         assertNull(playheadAt(emptyList(), 0))
     }
+
+    @Test fun `at a slow Thai speed the playhead has the times of the parts that the player gets`() {
+        val thai = clip(1.0, 0.3f, 0.3f)
+        val me = clip(0.5, 0.6f, 0.6f, 0.6f, 0.6f)
+        val thaiTimes = listOf(1.0 to 1.5, 1.5 to 2.0)
+        val meTimes = listOf(0.5 to 1.25, 1.25 to 2.0)
+        val axis = waveDrawing(thai, me, thaiTimes, meTimes, speed = 0.5f).axis
+        for (mode in listOf(Mode.THAI, Mode.THAI_THEN_ME, Mode.WORD_BY_WORD)) {
+            val played = parts(mode, thai, me, thaiTimes, meTimes, 0.5f)
+            val segments = timeline(mode, axis, thaiTimes, meTimes, speed = 0.5f)
+            var at = 0L
+            played.forEachIndexed { i, (clip, speed) ->
+                val ms = clip.size * 1000.0 / rate / speed
+                val own = segments.filter { it.part == i }
+                assertEquals("$mode $i", at.toDouble(), own.first().startMs.toDouble(), 3.0)
+                assertEquals("$mode $i", ms, own.sumOf { it.durationMs }.toDouble(), 3.0)
+                at += Math.round(ms) + 250
+            }
+        }
+        assertEquals(axis.seconds * 2000, timeline(Mode.OVERLAY, axis, speed = 0.5f).single().durationMs.toDouble(), 1.0)
+    }
 }

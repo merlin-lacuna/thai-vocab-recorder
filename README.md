@@ -208,7 +208,8 @@ phone. It has its own list of words and phrases, and the same login as the other
 **One round:**
 
 1. The app shows one item: Thai text, romanization and English. Items with a low score in the last attempts come up more often.
-2. Tap **Thai** to hear the model recording. An item without a native recording gets a
+2. Tap **Thai** to hear the model recording. **Thai speed** changes its speed (100%, 75%,
+   50%); the pitch stays the same. An item without a native recording gets a
    recording from Paxa text-to-speech on its first use.
 3. Hold the red button, say the word or phrase, release the button.
 4. Compare the two recordings with the buttons **Thai**, **Me**, **Thai, then me**,

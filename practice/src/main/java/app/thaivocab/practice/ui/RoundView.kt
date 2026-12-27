@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -42,6 +43,7 @@ import app.thaivocab.practice.Item
 import app.thaivocab.practice.audio.Mode
 
 /** One practice round: the item at the top, the result card after the score, the controls at the bottom. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RoundView(vm: PracticeActions, r: Screen.Round) {
     val levels by vm.levels.collectAsState()
@@ -58,7 +60,10 @@ fun RoundView(vm: PracticeActions, r: Screen.Round) {
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 ItemView(r.item)
-                ListSwitch(vm, r.item.id)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+                    SpeedChip(vm, enabled = !r.recording)
+                    ListSwitch(vm, r.item.id)
+                }
                 // After the score, the result card takes the free space: the waves are a part of the list that scrolls.
                 if (r.phase == Phase.Scored && waves != null) {
                     WaveView(waves.thai, waves.me, playhead, Modifier.fillMaxWidth().height(72.dp + legend))
@@ -175,6 +180,17 @@ private fun ListSwitch(vm: PracticeActions, itemId: String) {
         selected = inList, onClick = { vm.setInList(itemId, !inList) },
         label = { Text(if (inList) "In my list" else "Removed. Tap to put it back") },
         leadingIcon = { Icon(if (inList) Icons.Filled.Check else Icons.Filled.Add, contentDescription = null, Modifier.size(18.dp)) },
+    )
+}
+
+/** The speed of the Thai recording. A tap selects the next speed. */
+@Composable
+private fun SpeedChip(vm: PracticeActions, enabled: Boolean) {
+    val percent by vm.thaiSpeed.collectAsState()
+    FilterChip(
+        selected = percent != 100, onClick = vm::nextThaiSpeed, enabled = enabled,
+        label = { Text("Thai speed $percent%") },
+        leadingIcon = { Icon(Icons.Filled.Speed, contentDescription = null, Modifier.size(18.dp)) },
     )
 }
 

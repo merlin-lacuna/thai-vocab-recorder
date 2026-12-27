@@ -4,6 +4,7 @@ import android.content.Context
 import app.thaivocab.core.sync.HttpException
 import app.thaivocab.core.sync.Login
 import app.thaivocab.core.sync.SupabaseApi
+import app.thaivocab.practice.audio.THAI_SPEEDS
 import app.thaivocab.practice.ui.AttemptApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -237,6 +238,11 @@ class PracticeApi private constructor(context: Context) : AttemptApi {
     var phrasesOnly: Boolean
         get() = prefs.getBoolean("phrases_only", false)
         set(v) = prefs.edit().putBoolean("phrases_only", v).apply()
+
+    /** The speed of the Thai recording in percent, one of [THAI_SPEEDS]. */
+    var thaiSpeed: Int
+        get() = prefs.getInt("thai_speed", 100).takeIf { it in THAI_SPEEDS } ?: 100
+        set(v) = prefs.edit().putInt("thai_speed", v).apply()
 
     /** The service that is switched off: [ELEVENLABS], [PAXA], or null when both services run. */
     var serviceOff: String?

@@ -120,4 +120,35 @@ class ModesTest {
         assertEquals(thai.trimmed.size, plain.thai.size)
         assertEquals(me.trimmed.size, plain.me.size)
     }
+
+    // --- Speed of the Thai recording ---
+
+    @Test fun `the speed button goes through all speeds and starts again`() {
+        assertEquals(listOf(75, 50, 100), listOf(100, 75, 50).map(::nextThaiSpeed))
+        assertEquals(100, nextThaiSpeed(33))
+    }
+
+    @Test fun `a slow speed changes the Thai clip and keeps the recording of the user at normal speed`() {
+        val thai = clip(0.5, 0.3f); val me = clip(1.0, 0.6f)
+        assertEquals(0.5f, parts(Mode.THAI, thai, me, speed = 0.5f).single().second)
+        assertEquals(1f, parts(Mode.ME, thai, me, speed = 0.5f).single().second)
+        val then = parts(Mode.THAI_THEN_ME, thai, me, speed = 0.5f)
+        assertEquals(listOf(0.5f, 1f), then.map { it.second })
+        assertTrue(then[0].first === thai.trimmed && then[1].first === me.trimmed)
+    }
+
+    @Test fun `Word by word at a slow speed keeps the same length for both slices`() {
+        val thai = Clip(FloatArray(rate) { 0.5f }); val me = Clip(FloatArray(rate * 2) { 0.5f })
+        val p = parts(Mode.WORD_BY_WORD, thai, me, listOf(0.0 to 0.5), listOf(0.0 to 1.0), 0.5f)
+        assertEquals(1f / 3f, p[0].second, 1e-6f)
+        assertEquals(p[0].first.size / p[0].second, p[1].first.size / p[1].second, 1f)
+    }
+
+    @Test fun `Overlay at half speed plays a user who speaks at half speed unchanged`() {
+        // Model 1 s, user 2 s. The user's speed is 2 * 0.5 = 1. At the normal Thai speed the limit is 1.6.
+        val clip = Clip(FloatArray(3 * RATE) { 0.5f })
+        val thaiTimes = listOf(0.5 to 1.5); val meTimes = listOf(0.5 to 2.5)
+        assertEquals(1f, overlay(clip, clip, thaiTimes, meTimes, 0.5f).meSpeed * 0.5f, 0.001f)
+        assertEquals(1.6f, overlay(clip, clip, thaiTimes, meTimes).meSpeed, 0f)
+    }
 }

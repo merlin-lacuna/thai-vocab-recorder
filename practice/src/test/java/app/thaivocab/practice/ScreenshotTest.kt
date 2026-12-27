@@ -36,7 +36,7 @@ class ScreenshotTest {
 
     private class Sample(
         s: Screen, level: List<Float> = emptyList(), newVersion: Updater.Available? = null, earlier: Boolean = false,
-        phrases: Boolean = false, empty: Boolean = false,
+        phrases: Boolean = false, empty: Boolean = false, speed: Int = 100,
     ) : PracticeActions {
         override val screen = MutableStateFlow(s)
         override val phrasesOnly = MutableStateFlow(phrases)
@@ -49,6 +49,8 @@ class ScreenshotTest {
         override fun openList() {}
         override fun closeList() {}
         override fun practise(itemId: String) {}
+        override val thaiSpeed = MutableStateFlow(speed)
+        override fun nextThaiSpeed() {}
         override val serviceOff = MutableStateFlow<String?>(null)
         override val levels = MutableStateFlow(level)
         override val update = MutableStateFlow(newVersion)
@@ -152,12 +154,12 @@ class ScreenshotTest {
 
     private fun shot(
         s: Screen, dark: Boolean = false, level: List<Float> = emptyList(), newVersion: Updater.Available? = null,
-        earlier: Boolean = false, phrases: Boolean = false, empty: Boolean = false,
+        earlier: Boolean = false, phrases: Boolean = false, empty: Boolean = false, speed: Int = 100,
     ) =
         paparazzi.snapshot {
             MaterialTheme(
                 colorScheme = if (dark) darkColorScheme(primary = Color(0xFF8AB4F8)) else lightColorScheme(primary = Color(0xFF13315C)),
-            ) { CompositionLocalProvider(LocalPlayClock provides { now }) { PracticeScreen(Sample(s, level, newVersion, earlier, phrases, empty)) } }
+            ) { CompositionLocalProvider(LocalPlayClock provides { now }) { PracticeScreen(Sample(s, level, newVersion, earlier, phrases, empty, speed)) } }
         }
 
     private fun scored(result: Attempt?, error: String? = null, score: Int = 4, item: Item = phrase) =
@@ -173,6 +175,8 @@ class ScreenshotTest {
         Word("i2", "ผู้ใหญ่", "phûu-yài", "adult"),
         Word("i6", khao.thai, khao.romanization, khao.english, khao.note),
     )
+    @Test fun listenSlow() = shot(Screen.Round(khao, Phase.Listen, waves = thaiWave), speed = 50)
+    @Test fun compareSlowDark() = shot(Screen.Round(khao, Phase.Compare, waves = bothWaves), dark = true, speed = 75)
     @Test fun listenNoteWords() = shot(Screen.Round(khao, Phase.Listen, waves = thaiWave))
     @Test fun compareNoteWords() = shot(Screen.Round(khao, Phase.Compare, waves = bothWaves))
     @Test fun listenRemoved() = shot(listenRound, empty = true)

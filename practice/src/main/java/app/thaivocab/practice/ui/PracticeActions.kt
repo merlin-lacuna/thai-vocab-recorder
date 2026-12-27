@@ -164,6 +164,8 @@ interface PracticeActions {
     val phrasesOnly: StateFlow<Boolean>
     /** Ids of the items of the pronunciation list. */
     val listIds: StateFlow<Set<String>>
+    /** The speed of the Thai recording in percent, one of `THAI_SPEEDS`. */
+    val thaiSpeed: StateFlow<Int>
     /** The service that is switched off: `PracticeApi.ELEVENLABS`, `PracticeApi.PAXA`, or null. */
     val serviceOff: StateFlow<String?>
     /** Loudness values (0..1) of the current recording, the newest last. */
@@ -190,6 +192,8 @@ interface PracticeActions {
     fun closeList()
     /** Closes the screen of the pronunciation list and starts a round with this item. */
     fun practise(itemId: String)
+    /** Selects the next speed of the Thai recording and stops the sound. */
+    fun nextThaiSpeed()
     fun setServiceOff(service: String?)
 
     /** Plays what the button of [mode] plays. A tap on the button that plays now stops the sound. */

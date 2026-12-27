@@ -21,6 +21,7 @@ import app.thaivocab.practice.audio.decode
 import app.thaivocab.practice.audio.parts
 import app.thaivocab.practice.audio.timeline
 import app.thaivocab.practice.audio.waveDrawing
+import app.thaivocab.practice.audio.nextThaiSpeed
 import app.thaivocab.practice.audio.overlay
 import app.thaivocab.practice.audio.wordByWordAvailable
 import app.thaivocab.practice.pickNext
@@ -48,6 +49,9 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
     override val phrasesOnly: StateFlow<Boolean> = _phrasesOnly.asStateFlow()
     private val _listIds = MutableStateFlow<Set<String>>(emptySet())
     override val listIds: StateFlow<Set<String>> = _listIds.asStateFlow()
+    private val _thaiSpeed = MutableStateFlow(api.thaiSpeed)
+    override val thaiSpeed: StateFlow<Int> = _thaiSpeed.asStateFlow()
+    private val speed: Float get() = _thaiSpeed.value / 100f
     private val _serviceOff = MutableStateFlow(api.serviceOff)
     override val serviceOff: StateFlow<String?> = _serviceOff.asStateFlow()
     private val _levels = MutableStateFlow<List<Float>>(emptyList())
@@ -172,6 +176,15 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
         loadItems()
     }
 
+    override fun nextThaiSpeed() {
+        val next = nextThaiSpeed(_thaiSpeed.value)
+        api.thaiSpeed = next
+        _thaiSpeed.value = next
+        player.stop()
+        updateRound { it.copy(playing = null, playhead = null) }
+        drawWaves()
+    }
+
     override fun setServiceOff(service: String?) {
         api.serviceOff = service
         _serviceOff.value = api.serviceOff
@@ -252,7 +265,7 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
     private fun drawWaves() {
         val thai = thai ?: return
         waveTimes = work?.result?.wordTimes
-        updateRound { it.copy(waves = waveDrawing(thai, me, it.item.modelWordTimes, waveTimes)) }
+        updateRound { it.copy(waves = waveDrawing(thai, me, it.item.modelWordTimes, waveTimes, speed = speed)) }
     }
 
     /**
@@ -325,16 +338,16 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
         if (mode == Mode.WORD_BY_WORD && !r.canWordByWord) return
         val meTimes = work?.result?.wordTimes
         // The playhead moves on the axis of the drawing on the screen.
-        val segments = r.waves?.let { timeline(mode, it.axis, r.item.modelWordTimes, meTimes) } ?: emptyList()
+        val segments = r.waves?.let { timeline(mode, it.axis, r.item.modelWordTimes, meTimes, speed = speed) } ?: emptyList()
         val playhead = Playhead(segments, SystemClock.elapsedRealtime())
         updateRound { it.copy(playing = mode, playhead = playhead, note = null) }
         val done = { updateRound { it.copy(playing = null, playhead = null) } }
         if (mode == Mode.OVERLAY) {
-            val plan = overlay(thai, me, r.item.modelWordTimes, meTimes)
-            player.playTogether(plan.thai, 1f, plan.me, plan.meSpeed) { done() }
+            val plan = overlay(thai, me, r.item.modelWordTimes, meTimes, speed)
+            player.playTogether(plan.thai, speed, plan.me, plan.meSpeed * speed) { done() }
         } else {
             player.playSequence(
-                parts(mode, thai, me, r.item.modelWordTimes, meTimes),
+                parts(mode, thai, me, r.item.modelWordTimes, meTimes, speed),
                 // A part can start later than calculated (the end of the part before it is
                 // reported late): the playhead is set to the start of the part.
                 onPart = { i ->
