@@ -208,4 +208,26 @@ class PracticeApiTest {
         assertNull(a.paxa.match)
         assertNull(a.audioPath)
     }
+
+    // --- Pronunciation list ---
+
+    @Test fun `the query of the pronunciation list has no condition on the state of the word`() {
+        val q = itemQuery(emptyList(), 0, listOnly = true)
+        assertEquals("select=id&order=id&limit=$PAGE&offset=0", q)
+        assertTrue("entry_type=eq.phrase" in itemQuery(emptyList(), 0, phrasesOnly = true, listOnly = true))
+        assertTrue("Boom" in itemQuery(listOf("Boom"), 0, listOnly = true))
+    }
+
+    @Test fun `search finds Thai, romanization and English`() {
+        val words = listOf(Word("1", "น้ำ", "náam", "Water"), Word("2", "ไฟ", "fai", "fire"))
+        assertEquals(words, search(words, "  "))
+        assertEquals(listOf(words[0]), search(words, "น้ำ"))
+        assertEquals(listOf(words[0]), search(words, " water "))
+        assertEquals(listOf(words[1]), search(words, "FAI"))
+        assertEquals(emptyList<Word>(), search(words, "x"))
+    }
+
+    @Test fun `wordFromJson reads empty columns as empty text`() {
+        assertEquals(Word("1", "น้ำ", "", ""), wordFromJson(JSONObject("""{"id":"1","thai":"น้ำ","romanization":null,"english":null}""")))
+    }
 }

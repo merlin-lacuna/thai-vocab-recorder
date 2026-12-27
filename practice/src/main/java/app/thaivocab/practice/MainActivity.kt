@@ -37,6 +37,7 @@ class MainActivity : ComponentActivity() {
                 // The Back button of Android closes the open item, then the statistics screen.
                 val screen by vm.screen.collectAsState()
                 val stats = screen as? Screen.Stats
+                BackHandler(enabled = screen is Screen.MyList) { vm.closeList() }
                 BackHandler(enabled = stats != null) {
                     if (stats?.detail != null) vm.closeItem() else vm.closeStats()
                 }

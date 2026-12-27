@@ -126,6 +126,13 @@ async function prepare(db: SupabaseClient, item: Row): Promise<Row> {
   return data;
 }
 
+/** True when the user has put the item into the pronunciation list. */
+async function inPronunciationList(db: SupabaseClient, itemId: string): Promise<boolean> {
+  const { data, error } = await db.from("pronunciation_list").select("item_id").eq("item_id", itemId).maybeSingle();
+  if (error) throw new Error(error.message);
+  return data !== null;
+}
+
 const EXPLANATION_SCHEMA = {
   type: "object",
   properties: { explanation: { type: "string" } },
@@ -298,7 +305,10 @@ Deno.serve(async (req) => {
       if (error) return json({ error: error.message }, 500);
       if (!item) return json({ error: "Item not found" }, 404);
       if (!item.thai) return json({ error: "Item has no Thai text" }, 400);
-      if (item.deleted_at || item.quality !== "ok") return json({ error: "Item is deleted or not in use" }, 400);
+      // An item of the pronunciation list stays in use after the user deleted it from the vocabulary.
+      if ((item.deleted_at || item.quality !== "ok") && !(await inPronunciationList(db, item.id))) {
+        return json({ error: "Item is deleted or not in use" }, 400);
+      }
       return json(await prepare(db, item));
     }
     if (body.action === "attempt") {

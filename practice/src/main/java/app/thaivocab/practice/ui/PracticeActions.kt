@@ -6,6 +6,7 @@ import app.thaivocab.practice.Attempt
 import app.thaivocab.practice.Heard
 import app.thaivocab.practice.Item
 import app.thaivocab.practice.StatRow
+import app.thaivocab.practice.Word
 import app.thaivocab.practice.audio.Mode
 import app.thaivocab.practice.audio.Segment
 import app.thaivocab.practice.audio.WaveDrawing
@@ -75,6 +76,16 @@ sealed interface Screen {
         val error: String? = null,
         val detail: Detail? = null,
     ) : Screen
+
+    /**
+     * The screen of the pronunciation list. [vocabulary] has the words that the user can add.
+     * Both lists are null while they load.
+     */
+    data class MyList(
+        val words: List<Word>? = null,
+        val vocabulary: List<Word>? = null,
+        val error: String? = null,
+    ) : Screen
 }
 
 /** The attempts of one item on the statistics screen. [attempts] is null while the list loads. */
@@ -87,7 +98,9 @@ data class Detail(
 )
 
 /** The text of [Screen.Empty] for an item list without items. It names the filters that are on. */
-fun emptyMessage(labels: Boolean, phrasesOnly: Boolean): String = when {
+fun emptyMessage(labels: Boolean, phrasesOnly: Boolean, listOnly: Boolean = false): String = when {
+    listOnly && (labels || phrasesOnly) -> "No items of your pronunciation list fit the filter. Select \"All items\" and switch off \"Phrases only\"."
+    listOnly -> "Your pronunciation list is empty. Tap \"Edit list\" to add words, or practise with \"All vocabulary\" and add words there."
     phrasesOnly && labels -> "No phrases with these labels. Select other labels, or switch off \"Phrases only\"."
     phrasesOnly -> "No phrases with Thai text. Switch off \"Phrases only\", or add phrases in the recorder app."
     labels -> "No items for the selected labels. Select other labels."
@@ -155,6 +168,10 @@ interface PracticeActions {
     val selected: StateFlow<Set<String>>
     /** The switch "Phrases only": the item list has only phrases, no single words. */
     val phrasesOnly: StateFlow<Boolean>
+    /** True: the rounds use the pronunciation list. False: they use the whole vocabulary. */
+    val listOnly: StateFlow<Boolean>
+    /** Ids of the items of the pronunciation list. */
+    val listIds: StateFlow<Set<String>>
     /** The service that is switched off: `PracticeApi.ELEVENLABS`, `PracticeApi.PAXA`, or null. */
     val serviceOff: StateFlow<String?>
     /** Loudness values (0..1) of the current recording, the newest last. */
@@ -171,6 +188,14 @@ interface PracticeActions {
     fun setLabels(values: Set<String>)
     /** Saves the switch "Phrases only" and loads the item list again, as [setLabels] does. */
     fun setPhrasesOnly(on: Boolean)
+    /** Selects the pronunciation list or the whole vocabulary, and loads the item list again. */
+    fun setListOnly(on: Boolean)
+    /** Adds an item to the pronunciation list, or removes it. The word in the vocabulary and the scores do not change. */
+    fun setInList(itemId: String, on: Boolean)
+    fun openList()
+    fun closeList()
+    /** Closes the screen of the pronunciation list and starts a round with this item. */
+    fun practise(itemId: String)
     fun setServiceOff(service: String?)
 
     /** Plays what the button of [mode] plays. A tap on the button that plays now stops the sound. */

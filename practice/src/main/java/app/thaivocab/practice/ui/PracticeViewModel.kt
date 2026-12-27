@@ -50,6 +50,10 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
     override val selected: StateFlow<Set<String>> = _selected.asStateFlow()
     private val _phrasesOnly = MutableStateFlow(api.phrasesOnly)
     override val phrasesOnly: StateFlow<Boolean> = _phrasesOnly.asStateFlow()
+    private val _listOnly = MutableStateFlow(api.listOnly)
+    override val listOnly: StateFlow<Boolean> = _listOnly.asStateFlow()
+    private val _listIds = MutableStateFlow<Set<String>>(emptySet())
+    override val listIds: StateFlow<Set<String>> = _listIds.asStateFlow()
     private val _serviceOff = MutableStateFlow(api.serviceOff)
     override val serviceOff: StateFlow<String?> = _serviceOff.asStateFlow()
     private val _levels = MutableStateFlow<List<Float>>(emptyList())
@@ -62,12 +66,17 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
     private val _earlierFailed = MutableStateFlow(false)
     override val earlierFailed: StateFlow<Boolean> = _earlierFailed.asStateFlow()
 
-    /** Ids of the items of the label filter and the switch "Phrases only", and the statistics for [pickNext]. */
+    /** Ids of the items of the list choice, the label filter and the switch "Phrases only", and the statistics for [pickNext]. */
     private var ids: List<String> = emptyList()
     private var itemStats: Map<String, ItemStats> = emptyMap()
     /** The id of the item of the last round; [pickNext] leaves it out. */
     private var currentId: String? = null
     private var loadJob: Job? = null
+    private var listJob: Job? = null
+    /** Items whose change of the pronunciation list runs now. */
+    private val listChanges = mutableSetOf<String>()
+    /** True after a change of the pronunciation list while the rounds use it: [ids] is out of date. */
+    private var idsOld = false
     /** What "Try again" runs on the screen [Screen.Failed]. */
     private var retryLoad: () -> Unit = ::loadItems
 
@@ -88,7 +97,10 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
     private val earlier = mutableListOf<AttemptWork>()
     private var signOutJob: Job? = null
 
-    /** The practice screen under the statistics screen. Changes of the round go here while the statistics screen is open. */
+    /**
+     * The practice screen under the statistics screen or the screen of the pronunciation list.
+     * Changes of the round go here while one of these screens is open.
+     */
     private var behindStats: Screen? = null
     private val statsWork = StatsWork(api, viewModelScope, player, ::onAttemptDeleted, ::onAttemptScored) { f ->
         (_screen.value as? Screen.Stats)?.let { _screen.value = f(it) }
@@ -126,8 +138,10 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
         earlier.clear()
         _earlierFailed.value = false
         loadJob?.cancel()
+        listJob?.cancel()
         statsWork.close()
         behindStats = null
+        _listIds.value = emptySet()
         _screen.value = Screen.Loading(LOGGING_OUT)
         signOutJob = viewModelScope.launch {
             withTimeoutOrNull(SIGN_OUT_WAIT_MS) { works.forEach { it.join() } }
@@ -172,6 +186,13 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
         loadItems()
     }
 
+    override fun setListOnly(on: Boolean) {
+        if (on == _listOnly.value) return
+        _listOnly.value = on
+        api.listOnly = on
+        loadItems()
+    }
+
     override fun setServiceOff(service: String?) {
         api.serviceOff = service
         _serviceOff.value = api.serviceOff
@@ -179,8 +200,10 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
 
     // --- Item list and the start of a round ---
 
-    /** Sets a screen of the practice part. While the statistics screen is open, the screen is kept for later. */
-    private fun show(s: Screen) { if (_screen.value is Screen.Stats) behindStats = s else _screen.value = s }
+    /** Sets a screen of the practice part. While another screen covers it, the screen is kept for later. */
+    private fun show(s: Screen) {
+        if (_screen.value is Screen.Stats || _screen.value is Screen.MyList) behindStats = s else _screen.value = s
+    }
 
     private fun updateRound(f: (Screen.Round) -> Screen.Round) {
         val s = _screen.value
@@ -209,13 +232,16 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
     private fun loadItems() {
         retryLoad = ::loadItems
         ids = emptyList()
+        idsOld = false
         load(LOADING_ITEMS) {
             val labels = _selected.value.toList()
             val phrases = _phrasesOnly.value
-            ids = api.itemIds(labels, phrases)
+            val list = _listOnly.value
+            ids = api.itemIds(labels, phrases, list)
             itemStats = api.stats()
+            _listIds.value = api.listWords().map { it.id }.toSet()
             if (ids.isEmpty()) {
-                show(Screen.Empty(emptyMessage(labels.isNotEmpty(), phrases)))
+                show(Screen.Empty(emptyMessage(labels.isNotEmpty(), phrases, list)))
             } else {
                 showItem(pickNext(ids, itemStats, currentId))
             }
@@ -287,6 +313,7 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
         when (val s = _screen.value) {
             is Screen.Round -> work?.retry()
             is Screen.Stats -> if (s.detail != null) statsWork.loadAttempts(s.detail.row.itemId) else statsWork.load()
+            is Screen.MyList -> loadList()
             is Screen.Failed, is Screen.Empty -> retryLoad()
             else -> {}
         }
@@ -301,7 +328,7 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
     }
 
     override fun next() {
-        if (ids.isEmpty()) { loadItems(); return }
+        if (ids.isEmpty() || idsOld) { loadItems(); return }
         load(PREPARING) {
             // New statistics for the choice. Without an answer from the server, the last statistics are used.
             try { itemStats = api.stats() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
@@ -442,14 +469,95 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
         checkLogin()
     }
 
-    // --- Statistics screen ---
+    // --- Pronunciation list ---
 
-    override fun openStats() {
-        if (_screen.value is Screen.Stats || _screen.value is Screen.Login) return
+    /** Keeps the practice screen for later and stops its sounds. Returns false when no practice screen is open. */
+    private fun cover(): Boolean {
+        val s = _screen.value
+        if (s is Screen.Stats || s is Screen.MyList || s is Screen.Login) return false
         cancelRecording()
         player.stop()
         updateRound { it.copy(playing = null) }
         behindStats = _screen.value
+        return true
+    }
+
+    private fun updateList(f: (Screen.MyList) -> Screen.MyList) {
+        (_screen.value as? Screen.MyList)?.let { _screen.value = f(it) }
+    }
+
+    override fun openList() {
+        if (!cover()) return
+        _screen.value = Screen.MyList()
+        loadList()
+    }
+
+    private fun loadList() {
+        listJob?.cancel()
+        updateList { it.copy(error = null) }
+        listJob = viewModelScope.launch {
+            try {
+                val words = api.listWords()
+                _listIds.value = words.map { it.id }.toSet()
+                updateList { it.copy(words = words) }
+                val vocabulary = api.vocabulary()
+                updateList { it.copy(vocabulary = vocabulary) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                updateList { it.copy(error = errorMessage(e)) }
+                checkLogin()
+            }
+        }
+    }
+
+    override fun closeList() {
+        if (_screen.value !is Screen.MyList) return
+        listJob?.cancel()
+        val behind = behindStats
+        behindStats = null
+        _screen.value = behind ?: Screen.Loading(LOADING_ITEMS)
+        // The message "the list is empty" is out of date after the user added a word.
+        if (idsOld && behind is Screen.Empty) loadItems()
+    }
+
+    override fun practise(itemId: String) {
+        if (_screen.value !is Screen.MyList) return
+        listJob?.cancel()
+        behindStats?.let { _screen.value = it }
+        behindStats = null
+        loadItem(itemId)
+    }
+
+    override fun setInList(itemId: String, on: Boolean) {
+        if (!listChanges.add(itemId)) return
+        viewModelScope.launch {
+            try {
+                if (on) api.addToList(itemId) else api.removeFromList(itemId)
+                _listIds.update { if (on) it + itemId else it - itemId }
+                if (_listOnly.value) idsOld = true
+                updateList { s ->
+                    val word = s.vocabulary?.firstOrNull { it.id == itemId }
+                    val others = s.words?.filter { it.id != itemId }
+                    s.copy(words = if (on && word != null && others != null) listOf(word) + others else others, error = null)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val message = "The pronunciation list did not change. ${errorMessage(e)}"
+                if (_screen.value is Screen.MyList) updateList { it.copy(error = message) }
+                else updateRound { it.copy(note = message) }
+                checkLogin()
+            } finally {
+                listChanges -= itemId
+            }
+        }
+    }
+
+    // --- Statistics screen ---
+
+    override fun openStats() {
+        if (!cover()) return
         _screen.value = Screen.Stats()
         statsWork.load()
     }

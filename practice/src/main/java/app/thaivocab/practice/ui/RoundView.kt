@@ -18,9 +18,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -55,6 +58,7 @@ fun RoundView(vm: PracticeActions, r: Screen.Round) {
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 ItemView(r.item)
+                ListSwitch(vm, r.item.id)
                 // After the score, the result card takes the free space: the waves are a part of the list that scrolls.
                 if (r.phase == Phase.Scored && waves != null) {
                     WaveView(waves.thai, waves.me, playhead, Modifier.fillMaxWidth().height(72.dp + legend))
@@ -159,6 +163,18 @@ private fun ItemView(item: Item) {
             }
         }
     }
+}
+
+/** Shows whether the item is in the pronunciation list. A tap adds or removes it. */
+@Composable
+private fun ListSwitch(vm: PracticeActions, itemId: String) {
+    val listIds by vm.listIds.collectAsState()
+    val inList = itemId in listIds
+    FilterChip(
+        selected = inList, onClick = { vm.setInList(itemId, !inList) },
+        label = { Text(if (inList) "In my pronunciation list" else "Add to my pronunciation list") },
+        leadingIcon = { Icon(if (inList) Icons.Filled.Check else Icons.Filled.Add, contentDescription = null, Modifier.size(18.dp)) },
+    )
 }
 
 /** The five playback buttons, in two rows. */

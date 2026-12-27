@@ -37,7 +37,7 @@ class ScreenshotTest {
 
     private class Sample(
         s: Screen, level: List<Float> = emptyList(), newVersion: Updater.Available? = null, earlier: Boolean = false,
-        phrases: Boolean = false, longLabels: Boolean = false,
+        phrases: Boolean = false, longLabels: Boolean = false, list: Boolean = false,
     ) : PracticeActions {
         override val screen = MutableStateFlow(s)
         override val labels = MutableStateFlow(listOf(
@@ -46,6 +46,13 @@ class ScreenshotTest {
         override val selected = MutableStateFlow(if (longLabels) setOf("lingping_club", "Boom", "Ae") else setOf("Boom", "Ae"))
         override val phrasesOnly = MutableStateFlow(phrases)
         override fun setPhrasesOnly(on: Boolean) {}
+        override val listOnly = MutableStateFlow(list)
+        override val listIds = MutableStateFlow(if (list) setOf("i1", "i2") else emptySet())
+        override fun setListOnly(on: Boolean) {}
+        override fun setInList(itemId: String, on: Boolean) {}
+        override fun openList() {}
+        override fun closeList() {}
+        override fun practise(itemId: String) {}
         override val serviceOff = MutableStateFlow<String?>(null)
         override val levels = MutableStateFlow(level)
         override val update = MutableStateFlow(newVersion)
@@ -145,12 +152,12 @@ class ScreenshotTest {
 
     private fun shot(
         s: Screen, dark: Boolean = false, level: List<Float> = emptyList(), newVersion: Updater.Available? = null,
-        earlier: Boolean = false, phrases: Boolean = false, longLabels: Boolean = false,
+        earlier: Boolean = false, phrases: Boolean = false, longLabels: Boolean = false, list: Boolean = false,
     ) =
         paparazzi.snapshot {
             MaterialTheme(
                 colorScheme = if (dark) darkColorScheme(primary = Color(0xFF8AB4F8)) else lightColorScheme(primary = Color(0xFF13315C)),
-            ) { CompositionLocalProvider(LocalPlayClock provides { now }) { PracticeScreen(Sample(s, level, newVersion, earlier, phrases, longLabels)) } }
+            ) { CompositionLocalProvider(LocalPlayClock provides { now }) { PracticeScreen(Sample(s, level, newVersion, earlier, phrases, longLabels, list)) } }
         }
 
     private fun scored(result: Attempt?, error: String? = null, score: Int = 4, item: Item = phrase) =
@@ -161,6 +168,17 @@ class ScreenshotTest {
     private val listenRound = Screen.Round(phrase, Phase.Listen, waves = thaiWave)
     private val compareRound = Screen.Round(phrase, Phase.Compare, canWordByWord = true, attempt = oneMismatch, waves = bothWaves)
 
+    private val words = listOf(
+        Word("i1", "ผมอยากไปกินข้าวที่ร้านนี้", "phǒm yàak bpai gin khâao thîi ráan níi", "I want to go and eat at this restaurant"),
+        Word("i2", "ผู้ใหญ่", "phûu-yài", "adult"),
+    )
+    @Test fun listenInList() = shot(listenRound, list = true)
+    @Test fun compareInListDark() = shot(compareRound, dark = true, list = true)
+    @Test fun myListEmptyRound() = shot(Screen.Empty(emptyMessage(labels = false, phrasesOnly = false, listOnly = true)), list = true)
+    @Test fun myList() = shot(
+        Screen.MyList(words, words + Word("i4", "กระดานดำ", "grà-daan-dam", "blackboard") + Word("i5", "น้ำ", "náam", "water")), list = true,
+    )
+    @Test fun myListEmpty() = shot(Screen.MyList(emptyList(), words))
     @Test fun login() = shot(Screen.Login)
     @Test fun listen() = shot(listenRound)
     @Test fun listenDark() = shot(listenRound, dark = true)

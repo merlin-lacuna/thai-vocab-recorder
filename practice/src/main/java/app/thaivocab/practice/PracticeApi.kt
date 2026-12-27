@@ -53,6 +53,9 @@ data class StatRow(
     val lastAttemptAt: String,
 )
 
+/** A word of the vocabulary or of the pronunciation list, for the screen "My list". */
+data class Word(val id: String, val thai: String, val romanization: String, val english: String)
+
 // --- JSON to data classes (pure functions) ---
 
 private fun JSONObject.text(key: String): String? = if (isNull(key)) null else getString(key)
@@ -159,16 +162,32 @@ suspend fun <T> withNewTokenAfter401(token: suspend () -> String, forget: () -> 
         block(token())
     }
 
+fun wordFromJson(o: JSONObject) =
+    Word(o.getString("id"), o.text("thai") ?: "", o.text("romanization") ?: "", o.text("english") ?: "")
+
+/** The words whose Thai text, romanization or English contains [text]. Spaces around [text] and the letter case are ignored. */
+fun search(words: List<Word>, text: String): List<Word> {
+    val t = text.trim()
+    if (t.isEmpty()) return words
+    return words.filter { w -> listOf(w.thai, w.romanization, w.english).any { it.contains(t, ignoreCase = true) } }
+}
+
 /** Number of rows in one request. The REST API returns at most 1000 rows for one request. */
 const val PAGE = 1000
 
+/** The view with the items of the pronunciation list, and the view with the usable items of the vocabulary. */
+const val LIST_ITEMS = "pronunciation_items"
+const val VOCABULARY = "vocab_active"
+
 /**
- * Query for one page of item ids from the view vocab_active (no deleted rows, quality "ok").
- * Rows that are marked as a copy of another row (duplicate_of) are left out.
+ * Query for one page of item ids from [VOCABULARY] (no deleted rows, quality "ok"), or with
+ * [listOnly] from [LIST_ITEMS]. Rows of the vocabulary that are marked as a copy of another
+ * row (duplicate_of) are left out. The pronunciation list has no such condition: only the
+ * user removes an item from it.
  * With [phrasesOnly], only rows with the entry type "phrase" are read, in addition to the label filter.
  */
-fun itemQuery(labels: List<String>, offset: Int, phrasesOnly: Boolean = false): String =
-    "select=id&thai=not.is.null&duplicate_of=is.null&order=id&limit=$PAGE&offset=$offset" +
+fun itemQuery(labels: List<String>, offset: Int, phrasesOnly: Boolean = false, listOnly: Boolean = false): String =
+    "select=id" + (if (listOnly) "" else "&thai=not.is.null&duplicate_of=is.null") + "&order=id&limit=$PAGE&offset=$offset" +
         (if (phrasesOnly) "&entry_type=eq.phrase" else "") +
         (labelFilter(labels)?.let { "&$it" } ?: "")
 
@@ -212,6 +231,11 @@ class PracticeApi private constructor(context: Context) : AttemptApi {
         get() = prefs.getBoolean("phrases_only", false)
         set(v) = prefs.edit().putBoolean("phrases_only", v).apply()
 
+    /** True: the rounds use the items of the pronunciation list. False: the items of the whole vocabulary. */
+    var listOnly: Boolean
+        get() = prefs.getBoolean("list_only", false)
+        set(v) = prefs.edit().putBoolean("list_only", v).apply()
+
     /** The service that is switched off: [ELEVENLABS], [PAXA], or null when both services run. */
     var serviceOff: String?
         get() = prefs.getString("service_off", null)?.takeIf { it == ELEVENLABS || it == PAXA }
@@ -221,9 +245,44 @@ class PracticeApi private constructor(context: Context) : AttemptApi {
 
     suspend fun labels(): List<LabelOption> = call { api, token -> loadLabels(api, token) }
 
-    /** Ids of all items with Thai text and one of the [labels] (empty = no label filter); with [phrasesOnly], phrases only. */
-    suspend fun itemIds(labels: List<String>, phrasesOnly: Boolean): List<String> = call { api, token ->
-        pages { offset -> api.select(token, "vocab_active", itemQuery(labels, offset, phrasesOnly)) }.map { it.getString("id") }
+    /**
+     * Ids of all items with Thai text and one of the [labels] (empty = no label filter); with
+     * [phrasesOnly], phrases only; with [listOnly], items of the pronunciation list only.
+     */
+    suspend fun itemIds(labels: List<String>, phrasesOnly: Boolean, listOnly: Boolean): List<String> = call { api, token ->
+        val view = if (listOnly) LIST_ITEMS else VOCABULARY
+        pages { offset -> api.select(token, view, itemQuery(labels, offset, phrasesOnly, listOnly)) }.map { it.getString("id") }
+    }
+
+    // --- Pronunciation list ---
+
+    /** The items of the pronunciation list, the last added item first. */
+    suspend fun listWords(): List<Word> = call { api, token ->
+        pages { offset ->
+            api.select(token, LIST_ITEMS, "select=id,thai,romanization,english&order=added_at.desc,id&limit=$PAGE&offset=$offset")
+        }.map(::wordFromJson)
+    }
+
+    /** All usable items of the vocabulary, the newest first. */
+    suspend fun vocabulary(): List<Word> = call { api, token ->
+        pages { offset ->
+            api.select(
+                token, VOCABULARY,
+                "select=id,thai,romanization,english&thai=not.is.null&duplicate_of=is.null" +
+                    "&order=captured_at.desc,id&limit=$PAGE&offset=$offset",
+            )
+        }.map(::wordFromJson)
+    }
+
+    /** Adds the item to the pronunciation list. A second call for the same item changes nothing. */
+    suspend fun addToList(itemId: String): Unit = call { api, token ->
+        // user_id has a database default (the caller's id).
+        api.upsertMany(token, "pronunciation_list", JSONArray().put(JSONObject().put("item_id", itemId)), "user_id,item_id")
+    }
+
+    /** Removes the item from the pronunciation list. The word and the scores of its attempts stay. */
+    suspend fun removeFromList(itemId: String): Unit = call { api, token ->
+        api.delete(token, "pronunciation_list", "item_id=eq.$itemId")
     }
 
     /** The statistics that [pickNext] needs, by item id. Items without a scored attempt are not in the map. */
@@ -234,13 +293,16 @@ class PracticeApi private constructor(context: Context) : AttemptApi {
     /** All items with a scored attempt, the last practised item first. */
     suspend fun statRows(): List<StatRow> = call { api, token ->
         val stats = statPages(api, token)
+        // An item of the pronunciation list keeps its line after the user deleted it from the vocabulary.
+        val listed = pages { offset -> api.select(token, LIST_ITEMS, "select=id&order=id&limit=$PAGE&offset=$offset") }
+            .map { it.getString("id") }.toSet()
         // The ids go into the query string, so the items are read in groups of 100.
         val items = stats.map { it.getString("item_id") }.chunked(100).flatMap { ids ->
             val rows = api.select(
                 token, "vocab_items",
-                "select=id,thai,romanization,english&deleted_at=is.null&id=in.(${ids.joinToString(",")})",
+                "select=id,thai,romanization,english,deleted_at&id=in.(${ids.joinToString(",")})",
             )
-            List(rows.length()) { rows.getJSONObject(it) }
+            List(rows.length()) { rows.getJSONObject(it) }.filter { it.isNull("deleted_at") || it.getString("id") in listed }
         }
         statRowsFromJson(JSONArray(stats), JSONArray(items))
     }

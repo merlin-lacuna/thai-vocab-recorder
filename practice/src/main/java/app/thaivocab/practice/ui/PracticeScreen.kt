@@ -62,6 +62,7 @@ fun PracticeScreen(vm: PracticeActions) {
             when (val s = screen) {
                 Screen.Login -> LoginView(vm)
                 is Screen.Stats -> StatsScreen(vm, s)
+                is Screen.MyList -> MyListScreen(vm, s)
                 else -> {
                     TopBar(vm)
                     UpdateBanner(vm)
@@ -161,8 +162,32 @@ private fun TopBar(vm: PracticeActions) {
         IconButton(onClick = vm::openStats) { Icon(Icons.Filled.BarChart, contentDescription = "Statistics") }
         IconButton(onClick = { settingsOpen = true }) { Icon(Icons.Filled.Settings, contentDescription = "Settings") }
     }
+    ListChoice(vm)
     if (filterOpen) LabelDialog(labels, selected, onDone = { filterOpen = false; vm.setLabels(it) })
     if (settingsOpen) SettingsDialog(vm, onClose = { settingsOpen = false })
+}
+
+/** The choice between the pronunciation list and the whole vocabulary, and the button that opens the list. */
+@Composable
+private fun ListChoice(vm: PracticeActions) {
+    val listOnly by vm.listOnly.collectAsState()
+    val listIds by vm.listIds.collectAsState()
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FilterChip(
+            selected = listOnly, onClick = { vm.setListOnly(true) },
+            label = { Text("My list (${listIds.size})", maxLines = 1, softWrap = false) },
+        )
+        FilterChip(
+            selected = !listOnly, onClick = { vm.setListOnly(false) },
+            label = { Text("All vocabulary", maxLines = 1, softWrap = false) },
+        )
+        TextButton(onClick = vm::openList, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+            Text("Edit list", maxLines = 1, softWrap = false)
+        }
+    }
 }
 
 /** The label filter. The new selection goes to [onDone] when the window closes. */
