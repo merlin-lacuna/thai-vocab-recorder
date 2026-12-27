@@ -7,7 +7,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import app.cash.paparazzi.DeviceConfig
 import app.cash.paparazzi.Paparazzi
-import app.thaivocab.core.sync.LabelOption
 import app.thaivocab.core.update.Updater
 import app.thaivocab.practice.audio.Clip
 import app.thaivocab.practice.audio.Mode
@@ -37,18 +36,15 @@ class ScreenshotTest {
 
     private class Sample(
         s: Screen, level: List<Float> = emptyList(), newVersion: Updater.Available? = null, earlier: Boolean = false,
-        phrases: Boolean = false, longLabels: Boolean = false, list: Boolean = false,
+        phrases: Boolean = false, empty: Boolean = false,
     ) : PracticeActions {
         override val screen = MutableStateFlow(s)
-        override val labels = MutableStateFlow(listOf(
-            LabelOption("lingping_club", "Lingping Thai Club lessons"), LabelOption("Boom", "Kru Boom"), LabelOption("Ae", "Kru Ae"),
-        ))
-        override val selected = MutableStateFlow(if (longLabels) setOf("lingping_club", "Boom", "Ae") else setOf("Boom", "Ae"))
         override val phrasesOnly = MutableStateFlow(phrases)
         override fun setPhrasesOnly(on: Boolean) {}
-        override val listOnly = MutableStateFlow(list)
-        override val listIds = MutableStateFlow(if (list) setOf("i1", "i2") else emptySet())
-        override fun setListOnly(on: Boolean) {}
+        override val listIds = MutableStateFlow(if (empty) emptySet() else setOf("i1", "i2"))
+        override fun addText(text: String) {}
+        override fun addFromVocabulary(word: Word) {}
+        override fun editWord(old: Word, new: Word) {}
         override fun setInList(itemId: String, on: Boolean) {}
         override fun openList() {}
         override fun closeList() {}
@@ -61,7 +57,6 @@ class ScreenshotTest {
         override val earlierFailed = MutableStateFlow(earlier)
         override fun signIn(email: String, password: String, onError: (String) -> Unit) {}
         override fun signOut() {}
-        override fun setLabels(values: Set<String>) {}
         override fun setServiceOff(service: String?) {}
         override fun play(mode: Mode) {}
         override fun recordStart() {}
@@ -89,6 +84,11 @@ class ScreenshotTest {
         List(8) { it * 0.3 to it * 0.3 + 0.3 },
     )
     private val word = Item("i2", "ผู้ใหญ่", "phûu-yài", "adult", "word", listOf("ผู้ใหญ่"), "u1/native/i2.mp3", null)
+    private val khao = Item(
+        "i6", "เขาเข้ามากินข้าวขาวตอนดูข่าว", "kǎo kâo maa gin kâao kǎao dtɔɔn duu kàao", "He comes in to eat white rice while watching the news.",
+        "phrase", listOf("เขา", "เข้า", "มา", "กิน", "ข้าว", "ขาว", "ตอน", "ดู", "ข่าว"), "u1/native/i6.wav", null,
+        "เขา he · เข้า enter · ข้าว rice · ขาว white · ข่าว news",
+    )
     private val longPhrase = Item(
         "i3", "พรุ่งนี้เช้าผมจะไปตลาดกับเพื่อนเพื่อซื้อผลไม้และผักสด",
         "phrûng-níi cháo phǒm jà bpai dtà-làat gàp phûean phûea súe phǒn-lá-máai láe phàk sòt",
@@ -152,12 +152,12 @@ class ScreenshotTest {
 
     private fun shot(
         s: Screen, dark: Boolean = false, level: List<Float> = emptyList(), newVersion: Updater.Available? = null,
-        earlier: Boolean = false, phrases: Boolean = false, longLabels: Boolean = false, list: Boolean = false,
+        earlier: Boolean = false, phrases: Boolean = false, empty: Boolean = false,
     ) =
         paparazzi.snapshot {
             MaterialTheme(
                 colorScheme = if (dark) darkColorScheme(primary = Color(0xFF8AB4F8)) else lightColorScheme(primary = Color(0xFF13315C)),
-            ) { CompositionLocalProvider(LocalPlayClock provides { now }) { PracticeScreen(Sample(s, level, newVersion, earlier, phrases, longLabels, list)) } }
+            ) { CompositionLocalProvider(LocalPlayClock provides { now }) { PracticeScreen(Sample(s, level, newVersion, earlier, phrases, empty)) } }
         }
 
     private fun scored(result: Attempt?, error: String? = null, score: Int = 4, item: Item = phrase) =
@@ -171,14 +171,21 @@ class ScreenshotTest {
     private val words = listOf(
         Word("i1", "ผมอยากไปกินข้าวที่ร้านนี้", "phǒm yàak bpai gin khâao thîi ráan níi", "I want to go and eat at this restaurant"),
         Word("i2", "ผู้ใหญ่", "phûu-yài", "adult"),
+        Word("i6", khao.thai, khao.romanization, khao.english, khao.note),
     )
-    @Test fun listenInList() = shot(listenRound, list = true)
-    @Test fun compareInListDark() = shot(compareRound, dark = true, list = true)
-    @Test fun myListEmptyRound() = shot(Screen.Empty(emptyMessage(labels = false, phrasesOnly = false, listOnly = true)), list = true)
+    @Test fun listenNoteWords() = shot(Screen.Round(khao, Phase.Listen, waves = thaiWave))
+    @Test fun compareNoteWords() = shot(Screen.Round(khao, Phase.Compare, waves = bothWaves))
+    @Test fun listenRemoved() = shot(listenRound, empty = true)
+    @Test fun myListAdding() = shot(Screen.MyList(words, words, adding = "ขอโทษที่มาสาย"))
+    @Test fun myListWord() = paparazzi.snapshot {
+        MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF13315C))) {
+            app.thaivocab.practice.ui.WordDialog(Sample(Screen.MyList(words, words)), words[2]) {}
+        }
+    }
     @Test fun myList() = shot(
-        Screen.MyList(words, words + Word("i4", "กระดานดำ", "grà-daan-dam", "blackboard") + Word("i5", "น้ำ", "náam", "water")), list = true,
+        Screen.MyList(words, words + Word("i4", "กระดานดำ", "grà-daan-dam", "blackboard") + Word("i5", "น้ำ", "náam", "water")),
     )
-    @Test fun myListEmpty() = shot(Screen.MyList(emptyList(), words))
+    @Test fun myListEmpty() = shot(Screen.MyList(emptyList(), words), empty = true)
     @Test fun login() = shot(Screen.Login)
     @Test fun listen() = shot(listenRound)
     @Test fun listenDark() = shot(listenRound, dark = true)
@@ -224,11 +231,10 @@ class ScreenshotTest {
     @Test fun loadingEarlierFailed() = shot(Screen.Loading("Preparing the item… The first time can take a minute."), earlier = true)
     @Test fun scoredWaiting() = shot(scored(null))
     @Test fun scoredSaveFailed() = shot(scored(null, error = "No connection to the server.", item = word))
-    @Test fun empty() = shot(Screen.Empty(emptyMessage(labels = true, phrasesOnly = false)))
-    // "Phrases only" is on and the label text is long: the text gets shorter, the chip and the two buttons keep their size.
-    @Test fun phrasesOnly() = shot(listenRound, phrases = true, longLabels = true)
-    @Test fun phrasesOnlyDark() = shot(compareRound, dark = true, phrases = true, longLabels = true)
-    @Test fun phrasesOnlyEmpty() = shot(Screen.Empty(emptyMessage(labels = true, phrasesOnly = true)), phrases = true)
+    @Test fun empty() = shot(Screen.Empty(emptyMessage(phrasesOnly = false)), empty = true)
+    @Test fun phrasesOnly() = shot(listenRound, phrases = true)
+    @Test fun phrasesOnlyDark() = shot(compareRound, dark = true, phrases = true)
+    @Test fun phrasesOnlyEmpty() = shot(Screen.Empty(emptyMessage(phrasesOnly = true)), phrases = true)
     @Test fun loading() = shot(Screen.Loading("Preparing the item… The first time can take a minute."))
     @Test fun loadingError() = shot(Screen.Failed("The item has no model recording", canNext = true))
 

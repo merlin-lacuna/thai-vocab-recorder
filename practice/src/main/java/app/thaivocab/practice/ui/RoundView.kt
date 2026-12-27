@@ -148,6 +148,7 @@ private fun ItemView(item: Item) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+    if (item.note.isNotBlank()) Text(item.note, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
     if (item.words.size > 1) {
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -165,14 +166,14 @@ private fun ItemView(item: Item) {
     }
 }
 
-/** Shows whether the item is in the pronunciation list. A tap adds or removes it. */
+/** Shows whether the item is in the pronunciation list. A tap removes it, and a second tap puts it back. */
 @Composable
 private fun ListSwitch(vm: PracticeActions, itemId: String) {
     val listIds by vm.listIds.collectAsState()
     val inList = itemId in listIds
     FilterChip(
         selected = inList, onClick = { vm.setInList(itemId, !inList) },
-        label = { Text(if (inList) "In my pronunciation list" else "Add to my pronunciation list") },
+        label = { Text(if (inList) "In my list" else "Removed. Tap to put it back") },
         leadingIcon = { Icon(if (inList) Icons.Filled.Check else Icons.Filled.Add, contentDescription = null, Modifier.size(18.dp)) },
     )
 }

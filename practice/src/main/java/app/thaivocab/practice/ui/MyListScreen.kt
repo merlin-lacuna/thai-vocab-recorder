@@ -12,9 +12,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,28 +38,39 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.thaivocab.practice.Word
 import app.thaivocab.practice.search
+import app.thaivocab.practice.thaiKey
 
 /**
- * The pronunciation list: its words at the top, and below them the other words of the
- * vocabulary, each with an "Add" button. The search field filters both parts. A tap on a
- * word of the list opens a window with "Practise" and "Remove".
+ * The pronunciation list: its words at the top, and below them the words of the vocabulary
+ * that are not in it, each with an "Add" button. The text field filters both parts, and its
+ * own "Add" button adds the typed text, also when the vocabulary does not have it. A tap on
+ * a word of the list opens a window to practise, change or remove it.
  */
 @Composable
 fun MyListScreen(vm: PracticeActions, s: Screen.MyList) {
     var text by remember { mutableStateOf("") }
     var open by remember { mutableStateOf<Word?>(null) }
-    val inList = remember(s.words) { s.words.orEmpty().map { it.id }.toSet() }
+    val inList = remember(s.words) { s.words.orEmpty().map { thaiKey(it.thai) }.toSet() }
     val mine = remember(s.words, text) { search(s.words.orEmpty(), text) }
-    val others = remember(s.words, s.vocabulary, text) { search(s.vocabulary.orEmpty(), text).filter { it.id !in inList } }
+    val others = remember(s.words, s.vocabulary, text) { search(s.vocabulary.orEmpty(), text).filter { thaiKey(it.thai) !in inList } }
+    val typed = text.trim()
 
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = vm::closeList) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
         Text("My pronunciation list", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 4.dp))
     }
     OutlinedTextField(
-        text, { text = it }, label = { Text("Search in Thai or English") }, singleLine = true,
+        text, { text = it }, label = { Text("Type a word or phrase, Thai or English") }, singleLine = true,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
     )
+    if (s.adding != null) {
+        Text("Adding ${s.adding}…", Modifier.padding(horizontal = 16.dp, vertical = 12.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    } else if (typed.isNotEmpty() && s.words != null && (thaiKey(typed).isEmpty() || thaiKey(typed) !in inList)) {
+        Button(
+            onClick = { vm.addText(typed); text = "" },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).heightIn(min = 48.dp),
+        ) { Text("Add “$typed”", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+    }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
         s.error?.let { message ->
             item {
@@ -81,32 +95,47 @@ fun MyListScreen(vm: PracticeActions, s: Screen.MyList) {
         else if (others.isEmpty()) line("No other word fits the search.")
         items(others, key = { it.id }) { word ->
             WordRow(word, onClick = null) {
-                OutlinedButton(onClick = { vm.setInList(word.id, true) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Add") }
+                OutlinedButton(enabled = s.adding == null, onClick = { vm.addFromVocabulary(word) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Add") }
             }
         }
     }
-    open?.let { word ->
-        AlertDialog(
-            onDismissRequest = { open = null },
-            title = { Text(word.thai) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (word.english.isNotBlank()) Text(word.english)
-                    Text(
-                        "\"Remove\" takes the word out of this list only. Your vocabulary and the scores stay as they are.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            },
-            confirmButton = { TextButton(onClick = { open = null; vm.practise(word.id) }) { Text("Practise") } },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = { open = null }) { Text("Cancel") }
-                    TextButton(onClick = { open = null; vm.setInList(word.id, false) }) { Text("Remove") }
-                }
-            },
-        )
-    }
+    open?.let { word -> WordDialog(vm, word, onClose = { open = null }) }
+}
+
+/** The window for one entry of the list: change its texts, practise it, or remove it. */
+@Composable
+fun WordDialog(vm: PracticeActions, word: Word, onClose: () -> Unit) {
+    var thai by remember { mutableStateOf(word.thai) }
+    var romanization by remember { mutableStateOf(word.romanization) }
+    var english by remember { mutableStateOf(word.english) }
+    var note by remember { mutableStateOf(word.note) }
+    val new = Word(word.id, thai.trim(), romanization.trim(), english.trim(), note.trim())
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Word in my list") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(thai, { thai = it }, label = { Text("Thai") })
+                OutlinedTextField(romanization, { romanization = it }, label = { Text("Romanization") })
+                OutlinedTextField(english, { english = it }, label = { Text("English") })
+                OutlinedTextField(note, { note = it }, label = { Text("Note, for example similar words") })
+                Text(
+                    "Changes and \"Remove\" apply to this list only. Your vocabulary and the scores stay as they are.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            if (new != word) TextButton(enabled = thai.isNotBlank(), onClick = { onClose(); vm.editWord(word, new) }) { Text("Save") }
+            else TextButton(onClick = { onClose(); vm.practise(word.id) }) { Text("Practise") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onClose) { Text("Cancel") }
+                TextButton(onClick = { onClose(); vm.setInList(word.id, false) }) { Text("Remove") }
+            }
+        },
+    )
 }
 
 private fun LazyListScope.title(text: String) = item {
@@ -131,6 +160,7 @@ private fun WordRow(word: Word, onClick: (() -> Unit)?, button: @Composable () -
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            if (word.note.isNotBlank()) Text(word.note, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         button()
     }

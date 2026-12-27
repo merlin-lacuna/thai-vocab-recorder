@@ -2,8 +2,6 @@ package app.thaivocab.practice.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,9 +14,9 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -50,7 +48,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.thaivocab.core.sync.LabelOption
 import app.thaivocab.practice.PracticeApi
 
 /** All screens of the practice app. The screen that [PracticeActions.screen] names is drawn. */
@@ -75,7 +72,10 @@ fun PracticeScreen(vm: PracticeActions) {
                                 Text(s.message)
                             }
                         }
-                        is Screen.Empty -> Message { Text(s.message, style = MaterialTheme.typography.bodyLarge) }
+                        is Screen.Empty -> Message {
+                            Text(s.message, style = MaterialTheme.typography.bodyLarge)
+                            Button(onClick = vm::openList, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Text("Add words") }
+                        }
                         is Screen.Failed -> Message {
                             Text(s.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyLarge)
                             Button(onClick = vm::retry, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Text("Try again") }
@@ -129,29 +129,17 @@ private fun LoginView(vm: PracticeActions) {
     }
 }
 
-/** The label filter, the switch "Phrases only", the button to the statistics screen and the settings button. */
+/** The button to the pronunciation list, the switch "Phrases only", the button to the statistics screen and the settings button. */
 @Composable
 private fun TopBar(vm: PracticeActions) {
-    val labels by vm.labels.collectAsState()
-    val selected by vm.selected.collectAsState()
+    val listIds by vm.listIds.collectAsState()
     val phrasesOnly by vm.phrasesOnly.collectAsState()
-    var filterOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
-    val names = labels.filter { it.value in selected }.map { it.name }
-
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = { filterOpen = true }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-            Icon(Icons.Filled.FilterList, contentDescription = null, Modifier.size(20.dp))
-            Text(
-                when {
-                    selected.isEmpty() -> "All items"
-                    names.isEmpty() -> "${selected.size} labels"
-                    else -> names.joinToString(", ")
-                },
-                Modifier.weight(1f).padding(start = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
+        TextButton(onClick = vm::openList, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+            Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, Modifier.size(20.dp))
+            Text("My list (${listIds.size})", Modifier.weight(1f).padding(start = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        // The chip keeps its width; a long label text gets shorter (with "…").
         FilterChip(
             selected = phrasesOnly, onClick = { vm.setPhrasesOnly(!phrasesOnly) },
             label = { Text("Phrases only", maxLines = 1, softWrap = false) },
@@ -162,56 +150,7 @@ private fun TopBar(vm: PracticeActions) {
         IconButton(onClick = vm::openStats) { Icon(Icons.Filled.BarChart, contentDescription = "Statistics") }
         IconButton(onClick = { settingsOpen = true }) { Icon(Icons.Filled.Settings, contentDescription = "Settings") }
     }
-    ListChoice(vm)
-    if (filterOpen) LabelDialog(labels, selected, onDone = { filterOpen = false; vm.setLabels(it) })
     if (settingsOpen) SettingsDialog(vm, onClose = { settingsOpen = false })
-}
-
-/** The choice between the pronunciation list and the whole vocabulary, and the button that opens the list. */
-@Composable
-private fun ListChoice(vm: PracticeActions) {
-    val listOnly by vm.listOnly.collectAsState()
-    val listIds by vm.listIds.collectAsState()
-    Row(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
-    ) {
-        FilterChip(
-            selected = listOnly, onClick = { vm.setListOnly(true) },
-            label = { Text("My list (${listIds.size})", maxLines = 1, softWrap = false) },
-        )
-        FilterChip(
-            selected = !listOnly, onClick = { vm.setListOnly(false) },
-            label = { Text("All vocabulary", maxLines = 1, softWrap = false) },
-        )
-        TextButton(onClick = vm::openList, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-            Text("Edit list", maxLines = 1, softWrap = false)
-        }
-    }
-}
-
-/** The label filter. The new selection goes to [onDone] when the window closes. */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun LabelDialog(labels: List<LabelOption>, selected: Set<String>, onDone: (Set<String>) -> Unit) {
-    var choice by remember { mutableStateOf(selected) }
-    AlertDialog(
-        onDismissRequest = { onDone(choice) },
-        title = { Text("Items from") },
-        text = {
-            FlowRow(Modifier.verticalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = choice.isEmpty(), onClick = { choice = emptySet() }, label = { Text("All items") })
-                labels.forEach { l ->
-                    FilterChip(
-                        selected = l.value in choice,
-                        onClick = { choice = if (l.value in choice) choice - l.value else choice + l.value },
-                        label = { Text(l.name) },
-                    )
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = { onDone(choice) }) { Text("Done") } },
-    )
 }
 
 /** Which transcription service is switched off, and the log-out button. */

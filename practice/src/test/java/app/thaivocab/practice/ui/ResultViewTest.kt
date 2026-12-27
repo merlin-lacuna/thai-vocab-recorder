@@ -94,9 +94,7 @@ class ResultViewTest {
     }
 
     @Test fun `the text for an empty item list names the filters that are on`() {
-        assertEquals("No items with Thai text. Add words in the recorder app.", emptyMessage(labels = false, phrasesOnly = false))
-        assertEquals("No items for the selected labels. Select other labels.", emptyMessage(labels = true, phrasesOnly = false))
-        assertTrue(emptyMessage(labels = true, phrasesOnly = true).startsWith("No phrases with these labels."))
-        assertTrue(emptyMessage(labels = false, phrasesOnly = true).startsWith("No phrases with Thai text."))
+        assertTrue(emptyMessage(phrasesOnly = false).startsWith("Your pronunciation list is empty."))
+        assertTrue(emptyMessage(phrasesOnly = true).startsWith("Your pronunciation list has no phrases."))
     }
 }

@@ -203,12 +203,11 @@ with `source = 'boox_handwriting'`, and it shows the words from the phone in its
 ## Practice app
 
 The app in `practice/` (`app.thaivocab.practice`) is for pronunciation practice on the
-phone. It uses the words and phrases of `vocab_items` and the same login as the other apps.
+phone. It has its own list of words and phrases, and the same login as the other apps.
 
 **One round:**
 
-1. The app shows one item: Thai text, romanization and English. The label filter at the
-   top limits the items. Items with a low score in the last attempts come up more often.
+1. The app shows one item: Thai text, romanization and English. Items with a low score in the last attempts come up more often.
 2. Tap **Thai** to hear the model recording. An item without a native recording gets a
    recording from Paxa text-to-speech on its first use.
 3. Hold the red button, say the word or phrase, release the button.
@@ -223,12 +222,15 @@ phone. It uses the words and phrases of `vocab_items` and the same login as the 
 7. Tap **Again** for the same item or **Next** for another item.
 
 **The pronunciation list:** "I remember this word" and "I can pronounce this word" are two
-different things, so the app has its own list in the table `pronunciation_list`. **My list**
-limits the rounds to this list; **All vocabulary** uses every item. The button below the
-item adds it to the list or removes it. **Edit list** opens the list with a search over the
-vocabulary; tap a word of the list to practise or remove it. Quiz answers do not change the
-list, and the list does not change the quizzes. A word that you delete in the vocabulary
-stays in the list until you remove it there. The scores stay after a removal.
+different things, so the app has its own list in the table `pronunciation_items`, with its own
+copy of each text and model recording. The rounds use this list only. Quiz answers and changes
+in the vocabulary do not change the list, and the list does not change the vocabulary.
+
+* **My list** opens the list. Type a word or phrase in Thai or English and tap **Add**: the
+  server fills in the Thai text, the romanization and the meaning. You can also add words from
+  your vocabulary there. The same Thai text is in the list at most once.
+* Tap an entry to practise it, to change its texts, to write a note (for example the similar
+  words that a phrase trains), or to remove it. The scores stay after a removal.
 
 The statistics screen (bar-chart button) shows how often each service agrees with your
 scores, the items with the weakest first, and the attempts of each item. Tap an attempt

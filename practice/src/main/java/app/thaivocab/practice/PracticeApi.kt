@@ -2,11 +2,8 @@ package app.thaivocab.practice
 
 import android.content.Context
 import app.thaivocab.core.sync.HttpException
-import app.thaivocab.core.sync.LabelOption
 import app.thaivocab.core.sync.Login
 import app.thaivocab.core.sync.SupabaseApi
-import app.thaivocab.core.sync.labelFilter
-import app.thaivocab.core.sync.loadLabels
 import app.thaivocab.practice.ui.AttemptApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -15,9 +12,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.text.Normalizer
+import java.time.Instant
 import java.time.LocalDate
 
-/** One row of vocab_items, with the parts that the function "practice" prepares. */
+/** One row of pronunciation_items, with the parts that the function "practice" prepares. */
 data class Item(
     val id: String, val thai: String, val romanization: String, val english: String,
     /** "word" or "phrase" (column entry_type). */
@@ -28,6 +27,8 @@ data class Item(
     val modelPath: String?,
     /** Start and end of each word in the model recording, in seconds from the start of the file. */
     val modelWordTimes: List<Pair<Double, Double>>?,
+    /** The user's note of the entry (column note). */
+    val note: String = "",
 )
 
 /** One row of practice_attempts. */
@@ -54,11 +55,17 @@ data class StatRow(
 )
 
 /** A word of the vocabulary or of the pronunciation list, for the screen "My list". */
-data class Word(val id: String, val thai: String, val romanization: String, val english: String)
+data class Word(
+    val id: String, val thai: String, val romanization: String, val english: String,
+    /** The user's note, for example the similar words that a phrase trains. */
+    val note: String = "",
+)
 
 // --- JSON to data classes (pure functions) ---
 
 private fun JSONObject.text(key: String): String? = if (isNull(key)) null else getString(key)
+/** The column note; rows of the vocabulary do not have it. */
+private fun JSONObject.noteText(): String = if (has("note")) text("note") ?: "" else ""
 private fun JSONObject.bool(key: String): Boolean? = if (isNull(key)) null else getBoolean(key)
 
 /** `[[start, end], ...]` as pairs of seconds. Null for no value or for an entry that is not two numbers. */
@@ -86,6 +93,7 @@ fun itemFromJson(o: JSONObject): Item {
         words = words.ifEmpty { listOf(thai) },
         modelPath = o.text("native_audio_path"),
         modelWordTimes = timesFromJson(o.optJSONArray("native_word_times")),
+        note = o.noteText(),
     )
 }
 
@@ -108,7 +116,7 @@ fun statsFromJson(rows: JSONArray): Map<String, ItemStats> = (0 until rows.lengt
 }
 
 /**
- * Rows of practice_stats joined with rows of vocab_items (id, thai, romanization, english).
+ * Rows of practice_stats joined with rows of pronunciation_items (id, thai, romanization, english).
  * The order of [stats] is kept. A statistics row without an item row is left out.
  */
 fun statRowsFromJson(stats: JSONArray, items: JSONArray): List<StatRow> {
@@ -163,33 +171,37 @@ suspend fun <T> withNewTokenAfter401(token: suspend () -> String, forget: () -> 
     }
 
 fun wordFromJson(o: JSONObject) =
-    Word(o.getString("id"), o.text("thai") ?: "", o.text("romanization") ?: "", o.text("english") ?: "")
+    Word(o.getString("id"), o.text("thai") ?: "", o.text("romanization") ?: "", o.text("english") ?: "", o.noteText())
 
 /** The words whose Thai text, romanization or English contains [text]. Spaces around [text] and the letter case are ignored. */
 fun search(words: List<Word>, text: String): List<Word> {
     val t = text.trim()
     if (t.isEmpty()) return words
-    return words.filter { w -> listOf(w.thai, w.romanization, w.english).any { it.contains(t, ignoreCase = true) } }
+    return words.filter { w -> listOf(w.thai, w.romanization, w.english, w.note).any { it.contains(t, ignoreCase = true) } }
 }
 
 /** Number of rows in one request. The REST API returns at most 1000 rows for one request. */
 const val PAGE = 1000
 
-/** The view with the items of the pronunciation list, and the view with the usable items of the vocabulary. */
-const val LIST_ITEMS = "pronunciation_items"
-const val VOCABULARY = "vocab_active"
+/** The table of the pronunciation list. A row with removed_at is not in the list; its scores stay. */
+const val LIST = "pronunciation_items"
 
-/**
- * Query for one page of item ids from [VOCABULARY] (no deleted rows, quality "ok"), or with
- * [listOnly] from [LIST_ITEMS]. Rows of the vocabulary that are marked as a copy of another
- * row (duplicate_of) are left out. The pronunciation list has no such condition: only the
- * user removes an item from it.
- * With [phrasesOnly], only rows with the entry type "phrase" are read, in addition to the label filter.
- */
-fun itemQuery(labels: List<String>, offset: Int, phrasesOnly: Boolean = false, listOnly: Boolean = false): String =
-    "select=id" + (if (listOnly) "" else "&thai=not.is.null&duplicate_of=is.null") + "&order=id&limit=$PAGE&offset=$offset" +
-        (if (phrasesOnly) "&entry_type=eq.phrase" else "") +
-        (labelFilter(labels)?.let { "&$it" } ?: "")
+/** Query for one page of the item ids of the pronunciation list. With [phrasesOnly], phrases only. */
+fun itemQuery(offset: Int, phrasesOnly: Boolean = false): String =
+    "select=id&removed_at=is.null&order=id&limit=$PAGE&offset=$offset" + (if (phrasesOnly) "&entry_type=eq.phrase" else "")
+
+/** The Thai letters, marks and digits of [thai]: two texts with the same key are the same entry (column thai_key). */
+fun thaiKey(thai: String): String = Normalizer.normalize(thai, Normalizer.Form.NFC).replace(Regex("[^ก-๎๐-๙0-9]|ฯ"), "")
+
+/** The columns that change when the user edits [old] to [new]. A new Thai text needs a new model recording and word split. */
+fun editFields(old: Word, new: Word): JSONObject {
+    val o = JSONObject().put("romanization", new.romanization).put("english", new.english).put("note", new.note)
+    if (new.thai != old.thai) {
+        o.put("thai", new.thai).put("entry_type", "phrase")
+        listOf("native_audio_path", "native_audio_source", "word_split", "native_word_times").forEach { o.put(it, JSONObject.NULL) }
+    }
+    return o
+}
 
 /** Query for one page of the scored attempts of all items, with the columns that [agreementPercent] needs. */
 fun scoredAttemptsQuery(offset: Int): String =
@@ -221,20 +233,10 @@ class PracticeApi private constructor(context: Context) : AttemptApi {
 
     // --- Settings ---
 
-    /** Label values of the filter; empty = all items. */
-    var selectedLabels: List<String>
-        get() = prefs.getString("labels", "")!!.split(",").filter { it.isNotBlank() }
-        set(v) = prefs.edit().putString("labels", v.joinToString(",")).apply()
-
     /** The switch "Phrases only": the item list has only the items with the entry type "phrase". */
     var phrasesOnly: Boolean
         get() = prefs.getBoolean("phrases_only", false)
         set(v) = prefs.edit().putBoolean("phrases_only", v).apply()
-
-    /** True: the rounds use the items of the pronunciation list. False: the items of the whole vocabulary. */
-    var listOnly: Boolean
-        get() = prefs.getBoolean("list_only", false)
-        set(v) = prefs.edit().putBoolean("list_only", v).apply()
 
     /** The service that is switched off: [ELEVENLABS], [PAXA], or null when both services run. */
     var serviceOff: String?
@@ -243,15 +245,9 @@ class PracticeApi private constructor(context: Context) : AttemptApi {
 
     // --- Items and statistics ---
 
-    suspend fun labels(): List<LabelOption> = call { api, token -> loadLabels(api, token) }
-
-    /**
-     * Ids of all items with Thai text and one of the [labels] (empty = no label filter); with
-     * [phrasesOnly], phrases only; with [listOnly], items of the pronunciation list only.
-     */
-    suspend fun itemIds(labels: List<String>, phrasesOnly: Boolean, listOnly: Boolean): List<String> = call { api, token ->
-        val view = if (listOnly) LIST_ITEMS else VOCABULARY
-        pages { offset -> api.select(token, view, itemQuery(labels, offset, phrasesOnly, listOnly)) }.map { it.getString("id") }
+    /** Ids of the items of the pronunciation list; with [phrasesOnly], phrases only. */
+    suspend fun itemIds(phrasesOnly: Boolean): List<String> = call { api, token ->
+        pages { offset -> api.select(token, LIST, itemQuery(offset, phrasesOnly)) }.map { it.getString("id") }
     }
 
     // --- Pronunciation list ---
@@ -259,30 +255,51 @@ class PracticeApi private constructor(context: Context) : AttemptApi {
     /** The items of the pronunciation list, the last added item first. */
     suspend fun listWords(): List<Word> = call { api, token ->
         pages { offset ->
-            api.select(token, LIST_ITEMS, "select=id,thai,romanization,english&order=added_at.desc,id&limit=$PAGE&offset=$offset")
+            api.select(
+                token, LIST,
+                "select=id,thai,romanization,english,note&removed_at=is.null&order=added_at.desc,id&limit=$PAGE&offset=$offset",
+            )
         }.map(::wordFromJson)
     }
 
-    /** All usable items of the vocabulary, the newest first. */
+    /** The words of the vocabulary that the user can copy into the list, the newest first. */
     suspend fun vocabulary(): List<Word> = call { api, token ->
         pages { offset ->
             api.select(
-                token, VOCABULARY,
+                token, "vocab_active",
                 "select=id,thai,romanization,english&thai=not.is.null&duplicate_of=is.null" +
                     "&order=captured_at.desc,id&limit=$PAGE&offset=$offset",
             )
         }.map(::wordFromJson)
     }
 
-    /** Adds the item to the pronunciation list. A second call for the same item changes nothing. */
-    suspend fun addToList(itemId: String): Unit = call { api, token ->
-        // user_id has a database default (the caller's id).
-        api.upsertMany(token, "pronunciation_list", JSONArray().put(JSONObject().put("item_id", itemId)), "user_id,item_id")
+    /**
+     * Adds a typed text (Thai, English or a romanization) to the list. The server fills in
+     * the Thai text, the romanization and the meaning. Returns the entry; for a text that is
+     * in the list already, the existing entry.
+     */
+    suspend fun addText(text: String): Word = add(JSONObject().put("text", text))
+
+    /** Copies a word of the vocabulary into the list. */
+    suspend fun addFromVocabulary(vocabId: String): Word = add(JSONObject().put("vocab_item_id", vocabId))
+
+    private suspend fun add(body: JSONObject): Word = call { api, token ->
+        wordFromJson(api.function(token, "practice", body.put("action", "add")))
     }
 
-    /** Removes the item from the pronunciation list. The word and the scores of its attempts stay. */
-    suspend fun removeFromList(itemId: String): Unit = call { api, token ->
-        api.delete(token, "pronunciation_list", "item_id=eq.$itemId")
+    /** Takes an entry out of the list ([on] false) or puts it back. Its scores stay. */
+    suspend fun setInList(itemId: String, on: Boolean): Unit = call { api, token ->
+        val at = if (on) JSONObject.NULL else Instant.now().toString()
+        api.update(token, LIST, "id=eq.$itemId", JSONObject().put("removed_at", at))
+    }
+
+    /** Saves the user's changes of an entry. */
+    suspend fun edit(old: Word, new: Word) {
+        try {
+            call { api, token -> api.update(token, LIST, "id=eq.${old.id}", editFields(old, new)) }
+        } catch (e: ServerError) {
+            throw if (e.code == 409) ServerError(409, "This Thai text is in the list already, or you removed it earlier. Add it with the search field.") else e
+        }
     }
 
     /** The statistics that [pickNext] needs, by item id. Items without a scored attempt are not in the map. */
@@ -293,16 +310,10 @@ class PracticeApi private constructor(context: Context) : AttemptApi {
     /** All items with a scored attempt, the last practised item first. */
     suspend fun statRows(): List<StatRow> = call { api, token ->
         val stats = statPages(api, token)
-        // An item of the pronunciation list keeps its line after the user deleted it from the vocabulary.
-        val listed = pages { offset -> api.select(token, LIST_ITEMS, "select=id&order=id&limit=$PAGE&offset=$offset") }
-            .map { it.getString("id") }.toSet()
         // The ids go into the query string, so the items are read in groups of 100.
         val items = stats.map { it.getString("item_id") }.chunked(100).flatMap { ids ->
-            val rows = api.select(
-                token, "vocab_items",
-                "select=id,thai,romanization,english,deleted_at&id=in.(${ids.joinToString(",")})",
-            )
-            List(rows.length()) { rows.getJSONObject(it) }.filter { it.isNull("deleted_at") || it.getString("id") in listed }
+            val rows = api.select(token, LIST, "select=id,thai,romanization,english&id=in.(${ids.joinToString(",")})")
+            List(rows.length()) { rows.getJSONObject(it) }
         }
         statRowsFromJson(JSONArray(stats), JSONArray(items))
     }

@@ -7,13 +7,13 @@ import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.thaivocab.core.audio.WavRecorder
-import app.thaivocab.core.sync.LabelOption
 import app.thaivocab.core.update.Updater
 import app.thaivocab.practice.Attempt
 import app.thaivocab.practice.Item
 import app.thaivocab.practice.ItemStats
 import app.thaivocab.practice.PracticeApi
 import app.thaivocab.practice.StatRow
+import app.thaivocab.practice.Word
 import app.thaivocab.practice.audio.Clip
 import app.thaivocab.practice.audio.Mode
 import app.thaivocab.practice.audio.Player
@@ -44,14 +44,8 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
 
     private val _screen = MutableStateFlow<Screen>(if (api.loggedIn) Screen.Loading(LOADING_ITEMS) else Screen.Login)
     override val screen: StateFlow<Screen> = _screen.asStateFlow()
-    private val _labels = MutableStateFlow<List<LabelOption>>(emptyList())
-    override val labels: StateFlow<List<LabelOption>> = _labels.asStateFlow()
-    private val _selected = MutableStateFlow(api.selectedLabels.toSet())
-    override val selected: StateFlow<Set<String>> = _selected.asStateFlow()
     private val _phrasesOnly = MutableStateFlow(api.phrasesOnly)
     override val phrasesOnly: StateFlow<Boolean> = _phrasesOnly.asStateFlow()
-    private val _listOnly = MutableStateFlow(api.listOnly)
-    override val listOnly: StateFlow<Boolean> = _listOnly.asStateFlow()
     private val _listIds = MutableStateFlow<Set<String>>(emptySet())
     override val listIds: StateFlow<Set<String>> = _listIds.asStateFlow()
     private val _serviceOff = MutableStateFlow(api.serviceOff)
@@ -66,7 +60,7 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
     private val _earlierFailed = MutableStateFlow(false)
     override val earlierFailed: StateFlow<Boolean> = _earlierFailed.asStateFlow()
 
-    /** Ids of the items of the list choice, the label filter and the switch "Phrases only", and the statistics for [pickNext]. */
+    /** Ids of the items of the pronunciation list (with the switch "Phrases only": its phrases), and the statistics for [pickNext]. */
     private var ids: List<String> = emptyList()
     private var itemStats: Map<String, ItemStats> = emptyMap()
     /** The id of the item of the last round; [pickNext] leaves it out. */
@@ -75,8 +69,10 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
     private var listJob: Job? = null
     /** Items whose change of the pronunciation list runs now. */
     private val listChanges = mutableSetOf<String>()
-    /** True after a change of the pronunciation list while the rounds use it: [ids] is out of date. */
+    /** True after a change of the pronunciation list : [ids] is out of date. */
     private var idsOld = false
+    /** The item of the round behind the list screen, after the user edited it. */
+    private var reloadOnClose: String? = null
     /** What "Try again" runs on the screen [Screen.Failed]. */
     private var retryLoad: () -> Unit = ::loadItems
 
@@ -113,9 +109,6 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
 
     private fun onLoggedIn() {
         viewModelScope.launch { api.cleanupOncePerDay() }
-        viewModelScope.launch {
-            try { _labels.value = api.labels() } catch (e: CancellationException) { throw e } catch (_: Exception) { checkLogin() }
-        }
         loadItems()
     }
 
@@ -145,7 +138,7 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
         _screen.value = Screen.Loading(LOGGING_OUT)
         signOutJob = viewModelScope.launch {
             withTimeoutOrNull(SIGN_OUT_WAIT_MS) { works.forEach { it.join() } }
-            // The user can start a load during the wait (label filter): it ends here.
+            // The user can start a load during the wait ("Phrases only"): it ends here.
             loadJob?.cancel()
             leaveRound()
             earlier.clear()
@@ -172,24 +165,10 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
         else updateRound { it.copy(playing = null, note = message) }
     }
 
-    override fun setLabels(values: Set<String>) {
-        if (values == _selected.value) return
-        _selected.value = values
-        api.selectedLabels = values.toList()
-        loadItems()
-    }
-
     override fun setPhrasesOnly(on: Boolean) {
         if (on == _phrasesOnly.value) return
         _phrasesOnly.value = on
         api.phrasesOnly = on
-        loadItems()
-    }
-
-    override fun setListOnly(on: Boolean) {
-        if (on == _listOnly.value) return
-        _listOnly.value = on
-        api.listOnly = on
         loadItems()
     }
 
@@ -234,14 +213,12 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
         ids = emptyList()
         idsOld = false
         load(LOADING_ITEMS) {
-            val labels = _selected.value.toList()
             val phrases = _phrasesOnly.value
-            val list = _listOnly.value
-            ids = api.itemIds(labels, phrases, list)
+            ids = api.itemIds(phrases)
             itemStats = api.stats()
             _listIds.value = api.listWords().map { it.id }.toSet()
             if (ids.isEmpty()) {
-                show(Screen.Empty(emptyMessage(labels.isNotEmpty(), phrases, list)))
+                show(Screen.Empty(emptyMessage(phrases)))
             } else {
                 showItem(pickNext(ids, itemStats, currentId))
             }
@@ -519,6 +496,8 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
         _screen.value = behind ?: Screen.Loading(LOADING_ITEMS)
         // The message "the list is empty" is out of date after the user added a word.
         if (idsOld && behind is Screen.Empty) loadItems()
+        else reloadOnClose?.let { loadItem(it) }
+        reloadOnClose = null
     }
 
     override fun practise(itemId: String) {
@@ -529,18 +508,42 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
         loadItem(itemId)
     }
 
-    override fun setInList(itemId: String, on: Boolean) {
-        if (!listChanges.add(itemId)) return
+    override fun setInList(itemId: String, on: Boolean) = changeList(itemId) {
+        api.setInList(itemId, on)
+        _listIds.update { if (on) it + itemId else it - itemId }
+        updateList { s -> if (on) s else s.copy(words = s.words?.filter { it.id != itemId }) }
+    }
+
+    override fun addText(text: String) { if (text.isNotBlank()) add(text.trim()) { api.addText(text.trim()) } }
+
+    override fun addFromVocabulary(word: Word) = add(word.thai) { api.addFromVocabulary(word.id) }
+
+    private fun add(name: String, call: suspend () -> Word) = changeList(ADD) {
+        updateList { it.copy(adding = name) }
+        try {
+            val word = call()
+            _listIds.update { it + word.id }
+            updateList { s -> s.copy(words = listOf(word) + s.words.orEmpty().filter { it.id != word.id }) }
+        } finally {
+            updateList { it.copy(adding = null) }
+        }
+    }
+
+    override fun editWord(old: Word, new: Word) = changeList(old.id) {
+        api.edit(old, new)
+        updateList { s -> s.copy(words = s.words?.map { if (it.id == old.id) new else it }) }
+        // The round behind the list still has the old text and the old recording.
+        if ((behindStats as? Screen.Round)?.item?.id == old.id) reloadOnClose = old.id
+    }
+
+    /** Runs one change of the pronunciation list. A second tap for the same [key] is ignored while the first runs. */
+    private fun changeList(key: String, block: suspend () -> Unit) {
+        if (!listChanges.add(key)) return
         viewModelScope.launch {
             try {
-                if (on) api.addToList(itemId) else api.removeFromList(itemId)
-                _listIds.update { if (on) it + itemId else it - itemId }
-                if (_listOnly.value) idsOld = true
-                updateList { s ->
-                    val word = s.vocabulary?.firstOrNull { it.id == itemId }
-                    val others = s.words?.filter { it.id != itemId }
-                    s.copy(words = if (on && word != null && others != null) listOf(word) + others else others, error = null)
-                }
+                updateList { it.copy(error = null) }
+                block()
+                idsOld = true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -549,7 +552,7 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
                 else updateRound { it.copy(note = message) }
                 checkLogin()
             } finally {
-                listChanges -= itemId
+                listChanges -= key
             }
         }
     }
@@ -628,6 +631,8 @@ class PracticeViewModel(app: Application) : AndroidViewModel(app), PracticeActio
     }
 
     private companion object {
+        /** The key of [changeList] for a new entry. */
+        private const val ADD = "add"
         const val LOADING_ITEMS = "Loading the items…"
         const val PREPARING = "Preparing the item… The first time can take a minute."
         const val NO_PERMISSION = "The app has no permission for the microphone. Allow the microphone in the Android settings of this app."

@@ -1,6 +1,5 @@
 package app.thaivocab.practice.ui
 
-import app.thaivocab.core.sync.LabelOption
 import app.thaivocab.core.update.Updater
 import app.thaivocab.practice.Attempt
 import app.thaivocab.practice.Heard
@@ -35,7 +34,7 @@ sealed interface Screen {
     /** A wait with a line of text: the item list, or the model recording of the next item. */
     data class Loading(val message: String) : Screen
 
-    /** The label filter and the switch "Phrases only" give no item. */
+    /** The pronunciation list has no item to practise. */
     data class Empty(val message: String) : Screen
 
     /** The item list or the next item could not be loaded. [canNext]: an item list exists, so "Next" can pick another item. */
@@ -84,6 +83,8 @@ sealed interface Screen {
     data class MyList(
         val words: List<Word>? = null,
         val vocabulary: List<Word>? = null,
+        /** The text or word that is being added now. */
+        val adding: String? = null,
         val error: String? = null,
     ) : Screen
 }
@@ -97,15 +98,10 @@ data class Detail(
     val error: String? = null,
 )
 
-/** The text of [Screen.Empty] for an item list without items. It names the filters that are on. */
-fun emptyMessage(labels: Boolean, phrasesOnly: Boolean, listOnly: Boolean = false): String = when {
-    listOnly && (labels || phrasesOnly) -> "No items of your pronunciation list fit the filter. Select \"All items\" and switch off \"Phrases only\"."
-    listOnly -> "Your pronunciation list is empty. Tap \"Edit list\" to add words, or practise with \"All vocabulary\" and add words there."
-    phrasesOnly && labels -> "No phrases with these labels. Select other labels, or switch off \"Phrases only\"."
-    phrasesOnly -> "No phrases with Thai text. Switch off \"Phrases only\", or add phrases in the recorder app."
-    labels -> "No items for the selected labels. Select other labels."
-    else -> "No items with Thai text. Add words in the recorder app."
-}
+/** The text of [Screen.Empty] for a list without items to practise. */
+fun emptyMessage(phrasesOnly: Boolean): String =
+    if (phrasesOnly) "Your pronunciation list has no phrases. Switch off \"Phrases only\", or add a phrase."
+    else "Your pronunciation list is empty. Add the words and phrases that you want to practise."
 
 /** One service on the result card: the text with its match mark, or the error text. */
 data class HeardLine(val service: String, val text: String?, val match: Boolean?, val error: String?)
@@ -164,12 +160,8 @@ private fun heardLine(service: String, h: Heard): HeardLine? =
 /** What the screens read and call. PracticeViewModel implements it; the screenshot tests use sample data. */
 interface PracticeActions {
     val screen: StateFlow<Screen>
-    val labels: StateFlow<List<LabelOption>>
-    val selected: StateFlow<Set<String>>
     /** The switch "Phrases only": the item list has only phrases, no single words. */
     val phrasesOnly: StateFlow<Boolean>
-    /** True: the rounds use the pronunciation list. False: they use the whole vocabulary. */
-    val listOnly: StateFlow<Boolean>
     /** Ids of the items of the pronunciation list. */
     val listIds: StateFlow<Set<String>>
     /** The service that is switched off: `PracticeApi.ELEVENLABS`, `PracticeApi.PAXA`, or null. */
@@ -184,14 +176,16 @@ interface PracticeActions {
 
     fun signIn(email: String, password: String, onError: (String) -> Unit)
     fun signOut()
-    /** Saves the label filter and loads the item list again. Empty = all items. */
-    fun setLabels(values: Set<String>)
-    /** Saves the switch "Phrases only" and loads the item list again, as [setLabels] does. */
+    /** Saves the switch "Phrases only" and loads the item list again. */
     fun setPhrasesOnly(on: Boolean)
-    /** Selects the pronunciation list or the whole vocabulary, and loads the item list again. */
-    fun setListOnly(on: Boolean)
-    /** Adds an item to the pronunciation list, or removes it. The word in the vocabulary and the scores do not change. */
+    /** Takes an entry out of the pronunciation list, or puts it back. The vocabulary and the scores do not change. */
     fun setInList(itemId: String, on: Boolean)
+    /** Adds a typed text (Thai, English or a romanization) to the list. */
+    fun addText(text: String)
+    /** Copies a word of the vocabulary into the list. */
+    fun addFromVocabulary(word: Word)
+    /** Saves the user's changes of an entry of the list. */
+    fun editWord(old: Word, new: Word)
     fun openList()
     fun closeList()
     /** Closes the screen of the pronunciation list and starts a round with this item. */

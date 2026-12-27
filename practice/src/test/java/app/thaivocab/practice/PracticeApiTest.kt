@@ -145,24 +145,12 @@ class PracticeApiTest {
         assertTrue(first != modelFileName("i1", "u1/practice-model/i1.mp3"))
     }
 
-    @Test fun `itemQuery reads one page of ids from vocab_active with the label filter`() {
-        val q = itemQuery(listOf("Boom"), offset = 1000)
-        assertTrue(q.startsWith("select=id&thai=not.is.null&duplicate_of=is.null&order=id&limit=1000&offset=1000&or="))
-        assertEquals(
-            "select=id&thai=not.is.null&duplicate_of=is.null&order=id&limit=1000&offset=0",
-            itemQuery(emptyList(), offset = 0),
-        )
+    @Test fun `itemQuery reads one page of ids of the list without removed entries`() {
+        assertEquals("select=id&removed_at=is.null&order=id&limit=$PAGE&offset=1000", itemQuery(1000))
     }
 
-    @Test fun `itemQuery with phrases only adds the entry type filter to the label filter`() {
-        assertEquals(
-            "select=id&thai=not.is.null&duplicate_of=is.null&order=id&limit=1000&offset=0&entry_type=eq.phrase",
-            itemQuery(emptyList(), offset = 0, phrasesOnly = true),
-        )
-        val q = itemQuery(listOf("Boom"), offset = 0, phrasesOnly = true)
-        assertEquals(itemQuery(emptyList(), 0, phrasesOnly = true) + itemQuery(listOf("Boom"), 0).substringAfter("offset=0"), q)
-        assertTrue(q.contains("&entry_type=eq.phrase&or="))
-        assertEquals(itemQuery(listOf("Boom"), 0), itemQuery(listOf("Boom"), 0, phrasesOnly = false))
+    @Test fun `itemQuery with phrases only adds the entry type filter`() {
+        assertEquals(itemQuery(0) + "&entry_type=eq.phrase", itemQuery(0, phrasesOnly = true))
     }
 
     @Test fun `scoredAttemptsQuery reads one page of scored rows with the columns of the summary`() {
@@ -211,11 +199,21 @@ class PracticeApiTest {
 
     // --- Pronunciation list ---
 
-    @Test fun `the query of the pronunciation list has no condition on the state of the word`() {
-        val q = itemQuery(emptyList(), 0, listOnly = true)
-        assertEquals("select=id&order=id&limit=$PAGE&offset=0", q)
-        assertTrue("entry_type=eq.phrase" in itemQuery(emptyList(), 0, phrasesOnly = true, listOnly = true))
-        assertTrue("Boom" in itemQuery(listOf("Boom"), 0, listOnly = true))
+    @Test fun `thaiKey ignores spaces, punctuation and Latin letters`() {
+        assertEquals("กินข้าว2", thaiKey(" กิน ข้าว 2! (eat)"))
+        assertEquals("", thaiKey("water"))
+        assertEquals("มากๆ", thaiKey("มาก ๆ"))
+    }
+
+    @Test fun `a new Thai text removes the old recording and word split`() {
+        val old = Word("1", "น้ำ", "náam", "water")
+        val same = editFields(old, old.copy(english = "the water", note = "n"))
+        assertEquals("the water", same.getString("english"))
+        assertEquals("n", same.getString("note"))
+        assertTrue(!same.has("thai") && !same.has("native_audio_path"))
+        val new = editFields(old, Word("1", "น้ำแข็ง", "náam-kɛ̌ng", "ice"))
+        assertEquals("น้ำแข็ง", new.getString("thai"))
+        assertTrue(new.isNull("native_audio_path") && new.has("native_audio_path") && new.isNull("word_split") && new.isNull("native_word_times"))
     }
 
     @Test fun `search finds Thai, romanization and English`() {
